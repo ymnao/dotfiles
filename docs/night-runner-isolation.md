@@ -87,7 +87,7 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 | skill と git | `CLAUDE_CONFIG_DIR` の skill が動き、Write・ブランチ作成・commit・push が remote に届いた |
 | 無人での拒否 | allow に無い `touch` は拒否され (`permission_denials` に記録)、ファイルも無い |
 | 組み込み sandbox | `srt` の中の `sandbox-exec` は `sandbox_apply: Operation not permitted`、exit 71 |
-| worktree から本体の `.git` (`denyWrite` 無し) | `config` と `hooks` に書けた。README はどちらも書き込みの禁止に含めるが、この配置では効かなかった (理由は未確認) |
+| worktree から本体の `.git` (`denyWrite` 無し) | `config` と `hooks` に書けた。README はどちらも書き込みの禁止に含めるが、この配置では効かなかった (理由は「ファイルシステム」の節。推定) |
 | 同上 (`denyWrite` に `config` と `hooks`) | どちらも `Operation not permitted`。ブランチ作成・commit・push は 0 |
 | token の残り | 実行後の作業 dir と設定 dir に token の文字列は無い |
 
@@ -131,17 +131,33 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 ## ファイルシステム
 
-- `denyRead` は `~` を丸ごと塞ぐ。`allowRead` では、clone の置き場・`~/.claude-night`・`~/.local/share/claude`
-  (claude の本体)・dotfiles のチェックアウト (共有する skill / hook / rules / agents の symlink 先) だけを開ける。
+設定の正本は `claude-night/srt-settings.template.json` で、`scripts/night-run.sh` が実行ごとに実行ディレクトリの
+パスを埋めて作る (#559)。
+
+- `denyRead` は `~` と、日常のセッションの一時ディレクトリ (`/tmp/claude-<uid>` と `/private/tmp/claude-<uid>`。
+  scratchpad とタスクの出力がある) を塞ぐ。`srt` は読み取りを既定で全部許し、`denyRead` に書いた分だけを引く
+  (README) ので、home の外は書かない限り読める。`/var/folders` の user の一時ディレクトリと `/Volumes` は塞いでいない
+- `allowRead` では、実行ディレクトリ・`~/.claude-night`・`~/.local/share/claude` (claude の本体)・dotfiles の
+  `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
+  textlint)・`claude-night/settings.json`・`scripts/lib/night-run-inner.sh` だけを開ける。dotfiles のチェックアウト
+  全体は開けない (gitignore された `HANDOFF.md` や `.claude/settings.local.json` を含むため)。
   `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。例外は `~/.claude/skills`
-  だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける (#559)。
+  だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける。
   `allowRead` は `denyRead` に優先する (README) ので、`~/Library/Keychains` や `~/.ssh` を含む親
   (`~` や `~/Library`) は書かず、葉に近いパスだけを書く
-- `allowWrite` は、clone の置き場・`~/.claude-night`・その実行専用の一時ディレクトリ (`CLAUDE_CODE_TMPDIR` で渡す)。
-  `/private/tmp` は日常のセッションの作業ファイルがあるので丸ごとは開けない。本体のチェックアウトと dotfiles は
-  入れないので、本体の `.git` と、共有する hook / skill の実体には書けない
-- `denyWrite` は `~/.claude-night/settings.json`。書けると、次に sandbox の外で起動したセッションで
-  実行されうる、と README が警告している
+- `allowWrite` は、実行ディレクトリの `clone/`・`tmp/` (`CLAUDE_CODE_TMPDIR` で渡す)・`config/` だけ。
+  `CLAUDE_CONFIG_DIR` は実行ごとの `config/` にし、中に `~/.claude-night` の settings / CLAUDE.md / hooks / skills /
+  rules / agents への symlink を張る。`~/.claude-night` には書かせないので、ある実行が置いた設定・memory・MCP の
+  定義は次の実行に残らない。本体のチェックアウトと dotfiles も入れないので、本体の `.git` と、共有する hook /
+  skill の実体には書けない
+- `denyWrite` は `config/` の 6 つの symlink。張り替えられると、その実行の中で設定や hook が差し替わる
+- `srt` は自分の cwd の配下の `.git/config` と `.git/hooks` を、`allowWrite` の中でも必ず書き込み禁止にする
+  (0.0.83 の `macGetMandatoryDenyEntries` を読んで確認)。`srt` を clone の祖先で起動すると clone が完走しないので、
+  cwd は実行ディレクトリの `tmp/` にする。上の「`claude -p` の実測」で worktree から本体の `.git` に書けたのも、
+  本体が `srt` の cwd の配下に無かったためと読める (推定)
+- `permissions.deny` (`gh pr merge` など) は防御として数えない。allow の中のコマンド (`make test`、`bash tests/*`) は
+  agent が書き換えた clone の中のスクリプトを実行するので、そこから任意のコマンドが打てる。範囲を決めるのは
+  `srt` と `GH_TOKEN` の権限だけ。同じ理由で、default branch への push を止めるのも対象 repo の ruleset になる
 
 ## 実機の確認手順
 
