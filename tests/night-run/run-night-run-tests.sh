@@ -13,7 +13,7 @@ set -euo pipefail
 #   6. gh が失敗した: 印を付けずに exit 1、usage.tsv には残す
 #   7. 引数と Keychain の不備: srt を起動せずに exit 1
 #
-# gh のスタブは --jq の式を実物の jq で fixture に当てるので、night-run.sh の jq の式も評価される
+# gh のスタブは pr list / issue view に生の JSON の fixture を返すので、night-run.sh の判定の jq も評価される
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -45,28 +45,21 @@ cat > "$STUB/gh" <<'EOF'
 printf '%s\n' "$*" >> "$STUB_LOG/gh.log"
 printf '%s\n' "${GH_TOKEN:-}" >> "$STUB_LOG/gh-token.log"
 [ "$1 $2" != "${STUB_GH_FAIL:-}" ] || exit 1
-filter=""
-body=""
-args=("$@")
-for ((i = 0; i < ${#args[@]}; i++)); do
-  case "${args[i]}" in
-    --jq) filter="${args[i + 1]}" ;;
-    --body-file) body="${args[i + 1]}" ;;
-  esac
-done
-emit() {
-  if [ -n "$filter" ]; then jq -r "$filter" <<<"$1"; else printf '%s\n' "$1"; fi
-}
 no_issue='{"labels":[],"comments":[]}'
 case "$1 $2" in
-  "api user") emit '{"login":"night-bot","id":1}' ;;
+  "api user") printf 'night-bot\t1+night-bot@users.noreply.github.com\n' ;;
   "pr list")
     n=$(( $(cat "$STUB_LOG/pr-list-count" 2>/dev/null || echo 0) + 1 ))
     printf '%s\n' "$n" > "$STUB_LOG/pr-list-count"
-    if [ "$n" = 1 ]; then emit "${STUB_PRS_BEFORE:-[]}"; else emit "${STUB_PRS_AFTER:-${STUB_PRS_BEFORE:-[]}}"; fi
+    if [ "$n" = 1 ]; then printf '%s\n' "${STUB_PRS_BEFORE:-[]}"; else printf '%s\n' "${STUB_PRS_AFTER:-${STUB_PRS_BEFORE:-[]}}"; fi
     ;;
-  "issue view") emit "${STUB_ISSUE:-$no_issue}" ;;
-  "issue comment") [ -z "$body" ] || cp "$body" "$STUB_LOG/comment.md" ;;
+  "issue view") printf '%s\n' "${STUB_ISSUE:-$no_issue}" ;;
+  "issue comment")
+    while [ $# -gt 0 ]; do
+      [ "$1" != --body-file ] || cp "$2" "$STUB_LOG/comment.md"
+      shift
+    done
+    ;;
 esac
 EOF
 
@@ -77,7 +70,7 @@ printf '%s\n' "$2" > "$STUB_LOG/srt-settings-path"
 pwd -P > "$STUB_LOG/srt-cwd"
 cat > "$STUB_LOG/srt-stdin"
 for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT XDG_CONFIG_HOME TMPDIR ANTHROPIC_API_KEY; do
-  eval "printf '%s=%s\n' \"\$name\" \"\${$name:-}\""
+  printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
 shift 3
 exec "$@"

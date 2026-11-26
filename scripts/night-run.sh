@@ -56,8 +56,10 @@ valid_args() {
 
 # Why not readlink -f: GNU 拡張 (REVIEW.md)。symlink を 1 段ずつ辿る
 resolve_link() {
-  local p="$1" t
+  local p="$1" t hops=0
   while [[ -L "$p" ]]; do
+    hops=$((hops + 1))
+    [[ "$hops" -le 40 ]] || die "symlink が循環している: $1"
     t="$(readlink "$p")"
     case "$t" in
       /*) p="$t" ;;
@@ -90,8 +92,10 @@ chmod 700 "$STATE_DIR"
 mkdir "$run"
 mkdir -p "$run/tmp" "$run/git" "$run/config"
 
-jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" \
-  'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)' \
+# denyWrite は config/ に張る symlink (NIGHT_LINKS) から作る。張り替えられると、その実行の設定や hook が差し替わる
+jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "$NIGHT_LINKS" \
+  'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)
+   | .filesystem.denyWrite += ($links | split(" ") | map("\($run)/config/\(.)"))' \
   "$TEMPLATE" > "$run/srt-settings.json" || die "srt の設定を作れない: $TEMPLATE"
 
 if [[ "$print_only" == 1 ]]; then
@@ -126,8 +130,7 @@ EOF
 prs_closing() {
   GH_TOKEN="$gh_token" gh pr list --repo "$repo" --state open --limit 100 --json url,headRefOid,closingIssuesReferences
 }
-pick_prs='[.[] | select(any(.closingIssuesReferences[]?; .number == $n)) | {url, headRefOid}]'
-prs_before="$(prs_closing | jq -c --argjson n "$issue" "$pick_prs")" || die "gh pr list が失敗した"
+prs_before="$(prs_closing)" || die "gh pr list が失敗した"
 
 # git は srt の中で ~/.gitconfig と ~/.config/git/{attributes,ignore} を読めず警告を出す。global の設定を
 # この実行ディレクトリへ向け、attributes と ignore の既定 (XDG の下) を無いファイルへ差し替える。
@@ -196,7 +199,7 @@ srt_pid=$!
   kill -TERM -- "-$srt_pid" 2>/dev/null || exit 0
   sleep "$KILL_GRACE_SEC"
   kill -KILL -- "-$srt_pid" 2>/dev/null || true
-) < /dev/null &
+) &
 watch_pid=$!
 trap 'kill -TERM -- "-$srt_pid" 2>/dev/null; kill -- "-$watch_pid" 2>/dev/null; wait "$srt_pid" 2>/dev/null; exit 1' INT TERM
 rc=0
@@ -211,7 +214,7 @@ duration_sec=$(( $(date +%s) - start_epoch ))
 
 # 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
 # 最後の result に、rate_limit_event の種類ごとの最後の使用率を .rate_limits として足した 1 行にする
-result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type? == "result" or .type? == "rate_limit_event")]
+result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .type == "rate_limit_event")]
   | (map(select(.type == "result")) | last // {})
     + {rate_limits: (map(select(.type == "rate_limit_event") | .rate_limit_info | objects) | group_by(.rateLimitType)
       | map(last | "\(.rateLimitType // "?")=\(.utilization // "?")") | join(","))}' "$run/stream.jsonl")" \
@@ -221,14 +224,16 @@ subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 status=0
 pr_url=""
 if prs_after="$(prs_closing)"; then
-  pr_url="$(jq -r --argjson n "$issue" --argjson before "$prs_before" "$pick_prs - \$before | .[0].url // empty" <<<"$prs_after")"
+  pr_url="$(jq -r --argjson n "$issue" --argjson before "$prs_before" \
+    'def pick: [.[] | select(any(.closingIssuesReferences[]?; .number == $n)) | {url, headRefOid}];
+     pick - ($before | pick) | .[0].url // empty' <<<"$prs_after")"
 else
   printf 'night-run: gh pr list が失敗した\n' >&2
   status=1
 fi
 
 reason=""
-outcome=""
+outcome="unknown"
 if [[ -e "$run/timed-out" ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた"
 elif [[ "$subtype" == "error_max_turns" ]]; then
@@ -264,7 +269,6 @@ if [[ -n "$reason" ]]; then
   GH_TOKEN="$gh_token" gh issue edit "$issue" --repo "$repo" --add-label agent-failed >/dev/null \
     || { printf 'night-run: agent-failed の付与に失敗した\n' >&2; status=1; }
 fi
-[[ -n "$outcome" ]] || outcome="unknown"
 
 usage="$STATE_DIR/usage.tsv"
 if [[ ! -e "$usage" ]]; then
@@ -272,7 +276,7 @@ if [[ ! -e "$usage" ]]; then
 fi
 jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
   --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg pr "$pr_url" --arg run "$run_id" \
-  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, (.rate_limits // ""), $pr, $run] | map(tostring) | @tsv' \
+  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, $pr, $run] | map(tostring) | @tsv' \
   <<<"$result" >> "$usage"
 
 printf 'night-run: %s#%s → %s%s (run: %s)\n' "$repo" "$issue" "$outcome" "${pr_url:+ $pr_url}" "$run_id"
