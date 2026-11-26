@@ -31,7 +31,7 @@ DOTFILES_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 INNER="$SCRIPT_DIR/lib/night-run-inner.sh"
 TEMPLATE="$DOTFILES_DIR/claude-night/srt-settings.template.json"
 NIGHT_DIR="$HOME/.claude-night"
-NIGHT_LINKS="settings.json CLAUDE.md hooks skills rules agents"
+NIGHT_LINKS=(settings.json CLAUDE.md hooks skills rules agents)
 STATE_DIR="$HOME/.local/state/night-run"
 SRT_BIN="${NIGHT_SRT_BIN:-$DOTFILES_DIR/claude-night/node_modules/.bin/srt}"
 KC_CLAUDE="night-run.claude-oauth-token"
@@ -90,10 +90,10 @@ run="$STATE_DIR/runs/$run_id"
 mkdir -p "$STATE_DIR/runs"
 chmod 700 "$STATE_DIR"
 mkdir "$run"
-mkdir -p "$run/tmp" "$run/git" "$run/config"
+mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd"
 
 # denyWrite は config/ に張る symlink (NIGHT_LINKS) から作る。張り替えられると、その実行の設定や hook が差し替わる
-jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "$NIGHT_LINKS" \
+jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "${NIGHT_LINKS[*]}" \
   'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)
    | .filesystem.denyWrite += ($links | split(" ") | map("\($run)/config/\(.)"))' \
   "$TEMPLATE" > "$run/srt-settings.json" || die "srt の設定を作れない: $TEMPLATE"
@@ -116,9 +116,11 @@ claude_token="$(security find-generic-password -s "$KC_CLAUDE" -w)" \
 gh_token="$(security find-generic-password -s "$KC_GH" -w)" \
   || die "Keychain に $KC_GH が無い"
 
-# Why not srt の cwd を run や clone の祖先にする: srt は cwd の配下の **/.git/config と **/.git/hooks/** を
-# 必ず書き込み禁止にするので (srt 0.0.83 の macGetMandatoryDenyEntries)、clone が完走しない
-cd "$run/tmp"
+# srt と外の gh は、何も書かれない空の cwd/ で動かす。
+# Why not clone の祖先や tmp/: srt は cwd の配下の **/.git/config と **/.git/hooks/** を必ず書き込み禁止にする
+# (srt 0.0.83 の macGetMandatoryDenyEntries) ので、clone もテストの git init も完走しない。
+# また agent が書ける場所を srt の外のランナーの cwd にしない
+cd "$run/cwd"
 
 identity="$(GH_TOKEN="$gh_token" gh api user --jq '"\(.login)\t\(.id)+\(.login)@users.noreply.github.com"')" \
   || die "GH_TOKEN で gh api user が通らない"
@@ -149,7 +151,7 @@ EOF
 
 # CLAUDE_CONFIG_DIR は実行ごとに作る。~/.claude-night は srt の中から読むだけにし、ある実行が置いた
 # 設定・memory・MCP の定義が次の実行に残らないようにする
-for name in $NIGHT_LINKS; do
+for name in "${NIGHT_LINKS[@]}"; do
   ln -s "$NIGHT_DIR/$name" "$run/config/$name"
 done
 
@@ -201,7 +203,15 @@ srt_pid=$!
   kill -KILL -- "-$srt_pid" 2>/dev/null || true
 ) &
 watch_pid=$!
-trap 'kill -TERM -- "-$srt_pid" 2>/dev/null; kill -- "-$watch_pid" 2>/dev/null; wait "$srt_pid" 2>/dev/null; exit 1' INT TERM
+on_signal() {
+  set +e
+  kill -TERM -- "-$srt_pid" 2>/dev/null
+  sleep "$KILL_GRACE_SEC"
+  kill -KILL -- "-$srt_pid" 2>/dev/null
+  kill -- "-$watch_pid" 2>/dev/null
+  exit 1
+}
+trap on_signal INT TERM
 rc=0
 wait "$srt_pid" || rc=$?
 kill -- "-$watch_pid" 2>/dev/null || true
@@ -226,7 +236,8 @@ pr_url=""
 if prs_after="$(prs_closing)"; then
   pr_url="$(jq -r --argjson n "$issue" --argjson before "$prs_before" \
     'def pick: [.[] | select(any(.closingIssuesReferences[]?; .number == $n)) | {url, headRefOid}];
-     pick - ($before | pick) | .[0].url // empty' <<<"$prs_after")"
+     pick - ($before | pick) | .[0].url // empty' <<<"$prs_after")" \
+    || { printf 'night-run: gh pr list の出力を読めなかった\n' >&2; pr_url=""; status=1; }
 else
   printf 'night-run: gh pr list が失敗した\n' >&2
   status=1
@@ -243,16 +254,16 @@ elif [[ -n "$pr_url" ]]; then
 elif [[ "$status" == 0 ]]; then
   # /dev の止め方はコメントと agent-failed の組なので、この実行中に PAT の user が書いたコメントがあり、
   # 印が付いていれば /dev が止めたとみなす (前の実行の印だけが残った issue と区別する)
-  if issue_json="$(GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" --json labels,comments)"; then
-    marked="$(jq -r --arg since "$started_at" --arg me "$gh_login" \
-      '(any(.labels[]; .name == "agent-failed")) and (any(.comments[]; .createdAt >= $since and .author.login == $me))' <<<"$issue_json")"
+  if issue_json="$(GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" --json labels,comments)" \
+    && marked="$(jq -r --arg since "$started_at" --arg me "$gh_login" \
+      '(any(.labels[]; .name == "agent-failed")) and (any(.comments[]; .createdAt >= $since and .author.login == $me))' <<<"$issue_json")"; then
     if [[ "$marked" == "true" ]]; then
       outcome="dev-stopped"
     else
       reason="PR が無く、/dev も止めた印 (agent-failed とコメント) を残さずに終わった (終了コード ${rc}、result の subtype ${subtype})"
     fi
   else
-    printf 'night-run: gh issue view が失敗した\n' >&2
+    printf 'night-run: gh issue view が失敗したか、出力を読めなかった\n' >&2
     status=1
   fi
 fi

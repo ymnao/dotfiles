@@ -69,7 +69,7 @@ cat > "$STUB/srt" <<'EOF'
 printf '%s\n' "$2" > "$STUB_LOG/srt-settings-path"
 pwd -P > "$STUB_LOG/srt-cwd"
 cat > "$STUB_LOG/srt-stdin"
-for name in CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT XDG_CONFIG_HOME TMPDIR ANTHROPIC_API_KEY; do
+for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT XDG_CONFIG_HOME TMPDIR ANTHROPIC_API_KEY; do
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
 shift 3
@@ -108,6 +108,10 @@ case "${STUB_CLAUDE:-ok}" in
 esac
 EOF
 chmod +x "$STUB"/*
+# ~/.local/bin/claude と同じく symlink で渡し、resolve_link が相対の link を 2 段辿ることを見る
+mkdir -p "$STUB/links"
+ln -s ../claude "$STUB/links/claude-real"
+ln -s claude-real "$STUB/links/claude"
 
 pass=0
 fail=0
@@ -145,7 +149,7 @@ run_case() {
   : > "$C/home/.claude-night/settings.json"
   local rc=0
   printf 'stdin-must-not-reach-claude\n' | env HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" \
-    NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/claude" NIGHT_MAX_TURNS=7 ANTHROPIC_API_KEY=leak "$@" \
+    NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/links/claude" NIGHT_MAX_TURNS=7 ANTHROPIC_API_KEY=leak "$@" \
     bash "$TARGET" "${CASE_REPO:-ymnao/example}" 42 > "$C/out" 2> "$C/err" || rc=$?
   RC="$rc"
   RUN="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
@@ -189,7 +193,9 @@ check "pr: コメントしない" not gh_called "issue comment"
 check "pr: 実行ディレクトリがある" test -n "$RUN"
 check "pr: clone を消す (権限の無いディレクトリを含んでも)" absent "$RUN/clone"
 check "pr: GitHub から clone する" has_line "clone --quiet https://github.com/ymnao/example.git $RUN/clone" "$C/log/git.log"
-check "pr: srt の cwd は clone の祖先でない tmp" eq "$(cat "$C/log/srt-cwd")" "$(cd "$RUN" && pwd -P)/tmp"
+check "pr: srt の cwd は書き込みを許さない空の cwd/" eq "$(cat "$C/log/srt-cwd")" "$(cd "$RUN" && pwd -P)/cwd"
+check "pr: cwd/ は空のまま" eq "$(ls -A "$RUN/cwd")" ""
+check "pr: claude は symlink を辿った実体のパスで渡す" has_line "NR_CLAUDE_BIN=$STUB/links/../claude" "$C/log/srt-env"
 check "pr: claude は clone の中で起動する" eq "$(cat "$C/log/claude-cwd")" "$(cd "$RUN" && pwd -P)/clone"
 check "pr: ランナーの stdin を srt に渡さない" eq "$(cat "$C/log/srt-stdin")" ""
 check "pr: claude に dontAsk を渡す" eq "$(arg_after --permission-mode)" dontAsk
@@ -270,6 +276,22 @@ check "timeout: usage.tsv の outcome" eq "$(col 4)" runner-failed
 check "timeout: result が無い subtype" eq "$(col 6)" none
 check "timeout: result が無くても使用率を書く" eq "$(col 11)" "five_hour=0.1,seven_day=0.42"
 check "timeout: clone を消す" absent "$RUN/clone"
+
+C="$WORKDIR/case-signal"
+mkdir -p "$C/home/.claude-night" "$C/log"
+: > "$C/home/.claude-night/settings.json"
+HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/claude" \
+  STUB_CLAUDE=hang NIGHT_RUN_KILL_GRACE_SEC=1 bash "$TARGET" ymnao/example 42 < /dev/null > "$C/out" 2> "$C/err" &
+runner=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -s "$C/log/child-pid" ] && break
+  sleep 0.5
+done
+kill -TERM "$runner"
+RC=0
+wait "$runner" || RC=$?
+check "signal: TERM で exit 1" eq "$RC" 1
+check "signal: claude の子プロセスまで止める" not alive "$(cat "$C/log/child-pid" 2>/dev/null || echo 0)"
 
 # --- 6. gh が失敗した ---
 run_case gh-fail STUB_GH_FAIL="issue view"

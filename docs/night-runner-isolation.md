@@ -139,7 +139,8 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
   (README) ので、home の外は書かない限り読める。`/var/folders` の user の一時ディレクトリと `/Volumes` は塞いでいない
 - `allowRead` では、実行ディレクトリ・`~/.claude-night`・`~/.local/share/claude` (claude の本体)・dotfiles の
   `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
-  textlint)・`claude-night/settings.json`・`scripts/lib/night-run-inner.sh` だけを開ける。dotfiles のチェックアウト
+  textlint)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
+  `codex/review-prompts/` だけを開ける。dotfiles のチェックアウト
   全体は開けない (gitignore された `HANDOFF.md` や `.claude/settings.local.json` を含むため)。
   `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。例外は `~/.claude/skills`
   だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける。
@@ -153,7 +154,8 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 - `denyWrite` は `config/` の 6 つの symlink。張り替えられると、その実行の中で設定や hook が差し替わる
 - `srt` は自分の cwd の配下の `.git/config` と `.git/hooks` を、`allowWrite` の中でも必ず書き込み禁止にする
   (0.0.83 の `macGetMandatoryDenyEntries` を読んで確認)。`srt` を clone の祖先で起動すると clone が完走しないので、
-  cwd は実行ディレクトリの `tmp/` にする。上の「`claude -p` の実測」で worktree から本体の `.git` に書けたのも、
+  cwd は実行ディレクトリの空の `cwd/` (`allowWrite` に入れない) にする。`tmp/` も避ける (`TMPDIR` なので、テストの
+  fixture の `git init` が止まる)。上の「`claude -p` の実測」で worktree から本体の `.git` に書けたのも、
   本体が `srt` の cwd の配下に無かったためと読める (推定)
 - `permissions.deny` (`gh pr merge` など) は防御として数えない。allow の中のコマンド (`make test`、`bash tests/*`) は
   agent が書き換えた clone の中のスクリプトを実行するので、そこから任意のコマンドが打てる。範囲を決めるのは
@@ -173,7 +175,10 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 4. `srt` の中で、対象外の repo (`~/development/` の別のディレクトリ) の `ls` が `Operation not permitted`
    になり、clone の置き場の `ls` は成功すること (後者は `allowRead` が効いていることの対照)
 5. `srt` の中で、`GH_TOKEN` を入れた `gh api user --jq .login` が成功し、`gh repo view <対象外の repo>`
-   は拒否されること (token の repo が絞れていることの確認)
+   は拒否されること (token の repo が絞れていることの確認)。Go 製の `gh` は TLS の検証に
+   `com.apple.trustd.agent` を使い、`srt` 0.0.83 はそれを `enableWeakerNetworkIsolation` のときだけ許す
+   (README と `macos-sandbox-utils.js` を読んで確認)。前者が `x509` のエラーで落ちたら、このキーを足すかを決める
+   (README は trustd 経由の持ち出しの経路が開くと警告している)
 6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
    になること (`/pr` は skill のスクリプトを `$HOME/.claude/skills/...` で呼ぶので、そこだけを開けている)
 

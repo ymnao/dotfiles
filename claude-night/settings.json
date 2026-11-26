@@ -66,6 +66,7 @@
       "Bash(tr:*)",
       "Bash(LC_ALL=C awk:*)",
       "Bash(LC_ALL=C tr:*)",
+      "Bash(LC_ALL=C wc:*)",
       "Bash(rm -f:*)",
       "Bash(date:*)",
       "Bash(pwd)",

@@ -11,7 +11,8 @@
       "{DOTFILES}/agents",
       "{DOTFILES}/claude-night/settings.json",
       "{DOTFILES}/node_modules",
-      "{DOTFILES}/scripts/lib/night-run-inner.sh",
+      "{DOTFILES}/scripts/lib",
+      "{DOTFILES}/codex/review-prompts",
       "~/.claude-night",
       "~/.claude/skills",
       "~/.local/share/claude"
