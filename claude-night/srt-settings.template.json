@@ -1,0 +1,33 @@
+{
+  "filesystem": {
+    "denyRead": ["~"],
+    "allowRead": [
+      "{RUN}",
+      "{DOTFILES}",
+      "~/.claude-night",
+      "~/.claude/skills",
+      "~/.local/share/claude"
+    ],
+    "allowWrite": [
+      "{RUN}/clone",
+      "{RUN}/tmp",
+      "~/.claude-night"
+    ],
+    "denyWrite": [
+      "~/.claude-night/settings.json",
+      "~/.claude-night/CLAUDE.md",
+      "~/.claude-night/hooks",
+      "~/.claude-night/skills",
+      "~/.claude-night/rules",
+      "~/.claude-night/agents"
+    ]
+  },
+  "network": {
+    "allowedDomains": [
+      "api.anthropic.com",
+      "github.com",
+      "api.github.com"
+    ],
+    "deniedDomains": []
+  }
+}

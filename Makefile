@@ -40,6 +40,7 @@ update: ## Update Homebrew packages
 clean: ## Remove broken symlinks
 	@find ~ -maxdepth 1 -type l ! -exec test -e {} \; -delete
 	@find ~/.config -maxdepth 1 -type l ! -exec test -e {} \; -delete 2>/dev/null || true
+	@find ~/.claude-night -maxdepth 1 -type l ! -exec test -e {} \; -delete 2>/dev/null || true
 
 brewfile: ## Regenerate Brewfile from installed packages (destructive; requires FORCE=1)
 	@# brew bundle dump --force は Brewfile のセクション・コメント・trusted:
@@ -134,6 +135,7 @@ test: lint-locale-pin ## Verify shell scripts (shellcheck), JSON files (jq), and
 	@bash tests/install-shellcheck/run-install-shellcheck-tests.sh
 	@bash tests/html-brief/run-html-brief-tests.sh
 	@bash tests/new-project/run-new-project-tests.sh
+	@bash tests/night-run/run-night-run-tests.sh
 	@echo "OK: all checks passed"
 
 test-hooks: ## Run hook regression tests

@@ -100,8 +100,12 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 | 用途 | 渡すもの | 置き場 (`srt` の外) |
 |---|---|---|
-| claude の認証 | `claude setup-token` で発行した `CLAUDE_CODE_OAUTH_TOKEN` | 未定 (#559)。候補は user の login keychain |
-| GitHub | 対象 repo だけに絞った fine-grained PAT を `GH_TOKEN` に入れる。権限は Contents・Pull requests・Issues の write (ラベルとコメントに Issues が要る) | 同上 |
+| claude の認証 | `claude setup-token` で発行した `CLAUDE_CODE_OAUTH_TOKEN` | login keychain の generic password、service `night-run.claude-oauth-token` (#559) |
+| GitHub | 対象 repo だけに絞った fine-grained PAT を `GH_TOKEN` に入れる。権限は Contents・Pull requests・Issues の write (ラベルとコメントに Issues が要る) | 同上、service `night-run.gh-token` |
+
+- `scripts/night-run.sh` が `security find-generic-password -s <service> -w` で読む。無人で読めるのは、
+  login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
+- commit の名前とメールは、`GH_TOKEN` の user の login と noreply アドレス (`<id>+<login>@users.noreply.github.com`) にする
 
 - login keychain に置くと、対話セッションの agent からも `security` で読まれうる (推定)。組み込み sandbox を
   有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
@@ -129,7 +133,8 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 - `denyRead` は `~` を丸ごと塞ぐ。`allowRead` では、clone の置き場・`~/.claude-night`・`~/.local/share/claude`
   (claude の本体)・dotfiles のチェックアウト (共有する skill / hook / rules / agents の symlink 先) だけを開ける。
-  `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。
+  `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。例外は `~/.claude/skills`
+  だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける (#559)。
   `allowRead` は `denyRead` に優先する (README) ので、`~/Library/Keychains` や `~/.ssh` を含む親
   (`~` や `~/Library`) は書かず、葉に近いパスだけを書く
 - `allowWrite` は、clone の置き場・`~/.claude-night`・その実行専用の一時ディレクトリ (`CLAUDE_CODE_TMPDIR` で渡す)。
@@ -140,8 +145,10 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 ## 実機の確認手順
 
-#432 のランナーが `srt` の設定を持った後、user のシェルで、ランナーと同じ `srt` の設定を使って打つ。
-どれも読み取りだけ。1 は 2 の対照なので先に打つ。2〜4 は互いに依存しないので、`srt -c` 1 回にまとめてよい。
+user のシェルで、ランナーと同じ `srt` の設定を使って打つ。設定は
+`scripts/night-run.sh --print-srt-settings <owner/repo> <issue>` が実行ディレクトリごと作り、パスを出す
+(clone の置き場は空のディレクトリ)。`srt` は `claude-night/node_modules/.bin/srt`。
+どれも読み取りだけ。1 は 2 の対照なので先に打つ。
 
 1. `srt` の外で `security find-generic-password -s gh:github.com >/dev/null` が exit 0 になること
    (exit 0 にならない場合、2 は判定に使えない)
@@ -151,16 +158,21 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
    になり、clone の置き場の `ls` は成功すること (後者は `allowRead` が効いていることの対照)
 5. `srt` の中で、`GH_TOKEN` を入れた `gh api user --jq .login` が成功し、`gh repo view <対象外の repo>`
    は拒否されること (token の repo が絞れていることの確認)
+6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
+   になること (`/pr` は skill のスクリプトを `$HOME/.claude/skills/...` で呼ぶので、そこだけを開けている)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
-ランナーの実際の `allowRead` での 1〜4 と、5 はまだ通していない。
+ランナーの実際の `allowRead` での 1〜6 はまだ通していない。
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
-- 起動の形: LaunchAgent (#432 の決定のまま) → `scripts/night-run.sh` (`srt` の外で、資格情報の読み出し・
-  選定・ラベル操作・clone の作成と削除) → issue ごとに `srt --settings <ランナー用の設定> claude -p ...`。
-  `srt` の設定ファイルは `claude-night/` に置く
-- `srt` の版の固定と、その宣言の置き場。`srt` は beta で、設定形式は変わりうる (README)
+- 起動の形 (#559 で issue 1 件分を実装): LaunchAgent (#432 の決定のまま) → `scripts/night-run.sh` (`srt` の外で、
+  資格情報の読み出し・clone の削除・PR の特定・止まったときの `agent-failed`) → issue ごとに
+  `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh` (中で clone と
+  `claude -p`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。選定とラベルの
+  付け替えは #560
+- `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
+  変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場
 - hook は `srt` の中で動くので、sandbox の外へ出ることを前提にした
   hook (`excludedCommands` の `gh *` を当てにするものなど) は、中では日常の認証を持たない。その扱い
