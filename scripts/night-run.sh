@@ -69,7 +69,7 @@ run="$STATE_DIR/runs/$run_id"
 mkdir -p "$STATE_DIR/runs"
 chmod 700 "$STATE_DIR"
 mkdir "$run"
-mkdir -p "$run/tmp" "$run/xdg/git"
+mkdir -p "$run/tmp" "$run/git"
 
 jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" \
   'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) else . end)' \
@@ -100,12 +100,16 @@ IFS=$'\t' read -r gh_login gh_email <<EOF
 $identity
 EOF
 
-# git は srt の中で ~/.gitconfig と ~/.config/git/attributes を読めず警告を出すので、global の設定と
-# XDG_CONFIG_HOME をこの実行ディレクトリへ向ける。空の helper で credential.helper の継承を切る
-cat > "$run/xdg/git/config" <<EOF
+# git は srt の中で ~/.gitconfig と ~/.config/git/{attributes,ignore} を読めず警告を出す。global の設定を
+# この実行ディレクトリへ向け、attributes と ignore の既定 (XDG の下) を無いファイルへ差し替える。
+# 空の helper で credential.helper の継承を切る
+cat > "$run/git/config" <<EOF
 [user]
 	name = $gh_login
 	email = $gh_email
+[core]
+	attributesFile = $run/git/attributes
+	excludesFile = $run/git/ignore
 [credential "https://github.com"]
 	helper =
 	helper = !gh auth git-credential
@@ -144,8 +148,7 @@ set -m
   export CLAUDE_CODE_OAUTH_TOKEN="$claude_token"
   export GH_TOKEN="$gh_token"
   export GH_CONFIG_DIR="$run/tmp/gh"
-  export XDG_CONFIG_HOME="$run/xdg"
-  export GIT_CONFIG_GLOBAL="$run/xdg/git/config"
+  export GIT_CONFIG_GLOBAL="$run/git/config"
   export NR_REPO="$repo" NR_CLONE="$run/clone" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt"
   exec "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER"
 ) > "$run/stream.jsonl" 2> "$run/stderr.log" &
@@ -167,12 +170,13 @@ trap - INT TERM
 set +m
 duration_sec=$(( $(date +%s) - start_epoch ))
 
-# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む
-result="$(jq -Rc 'fromjson? | select(.type? == "result")' "$run/stream.jsonl" | tail -n 1)"
-[[ -n "$result" ]] || result='{}'
+# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
+# 最後の result に、rate_limit_event の種類ごとの最後の使用率を .rate_limits として足した 1 行にする
+result="$(jq -Rcn '[inputs | fromjson? | select(.type? == "result" or .type? == "rate_limit_event")]
+  | (map(select(.type == "result")) | last // {})
+    + {rate_limits: (map(select(.type == "rate_limit_event") | .rate_limit_info // {}) | group_by(.rate_limit_type)
+      | map(last | "\(.rate_limit_type // "?")=\(.utilization // "?")") | join(","))}' "$run/stream.jsonl")"
 subtype="$(jq -r '.subtype // "none"' <<<"$result")"
-rate_limits="$(jq -Rrn '[inputs | fromjson? | select(.type? == "rate_limit_event") | .rate_limit_info // {}]
-  | group_by(.rate_limit_type) | map(last | "\(.rate_limit_type // "?")=\(.utilization // "?")") | join(",")' "$run/stream.jsonl")"
 
 reason=""
 if [[ -e "$run/timed-out" ]]; then
@@ -224,14 +228,10 @@ if [[ ! -e "$usage" ]]; then
   printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
 fi
 jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
-  --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg rl "$rate_limits" \
-  --arg pr "$pr_url" --arg run "$run_id" \
-  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, $rl, $pr, $run] | map(tostring) | @tsv' \
+  --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg pr "$pr_url" --arg run "$run_id" \
+  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, $pr, $run] | map(tostring) | @tsv' \
   <<<"$result" >> "$usage"
 
 printf 'night-run: %s#%s → %s%s (run: %s)\n' "$repo" "$issue" "$outcome" "${pr_url:+ $pr_url}" "$run_id"
-if [[ "$status" != 0 ]]; then
-  exit 1
-fi
-[[ "$outcome" == "pr" ]] && exit 0
-exit 2
+[[ "$status" == 0 ]] || exit 1
+[[ "$outcome" == "pr" ]] || exit 2
