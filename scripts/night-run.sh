@@ -231,28 +231,16 @@ EOF
 
 prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する"
 
-# 中継を起動する。token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
-# Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
-fake_token="sk-ant-oat01-night-run-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-printf '%s\n%s\n' "$claude_token" "$fake_token" | "$node_bin" "$RELAY" > "$run/relay-port" 2> "$run/relay.log" &
-relay_pid=$!
-relay_port=""
-for _ in $(seq 1 50); do
-  relay_port="$(head -n 1 "$run/relay-port" 2>/dev/null || true)"
-  [[ -z "$relay_port" ]] || break
-  kill -0 "$relay_pid" 2>/dev/null || break
-  sleep 0.1
-done
-[[ "$relay_port" =~ ^[0-9]+$ ]] || { kill "$relay_pid" 2>/dev/null || true; die "中継が起動しない ($run/relay.log)"; }
-write_srt_settings "127.0.0.1:$relay_port"
-
 # srt の中から書けた clone/ tmp/ config/ out/ には、agent が git の設定や filter を仕込める。残すと、user が後で
 # cd したときにプロンプトの git がそれを srt の外で実行する。先に実行ディレクトリを allowWrite に無い runs/ へ
-# 移し、transcript と結果の通常ファイルだけを写してから 4 つを消す。
+# 移し、transcript と結果の通常ファイルだけを写してから 4 つを消す。写しに失敗しても消すところまでは進め、
+# 結果を写せなかった回は何も公開しない ($copy_failed)。
 # Why not その場で消すだけ: srt のプロセスグループから setsid などで抜けたプロセスは KILL が届かず、
 # 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
+relay_pid=""
+copy_failed=0
 finalize() {
-  kill "$relay_pid" 2>/dev/null || true
+  [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
   if mv "$work" "$final"; then
     run="$final"
@@ -265,11 +253,19 @@ finalize() {
       rel="${f#"$src/"}"
       mkdir -p "$run/transcript/$(dirname "$rel")" && cp "$f" "$run/transcript/$rel" \
         || printf 'night-run: transcript を写せなかった: %s\n' "$rel" >&2
-    done < <(find "$src" -type f -name '*.jsonl' -print0)
+    done < <(find "$src" -type f -name '*.jsonl' -print0 2>/dev/null)
   fi
-  mkdir -p "$run/result"
+  mkdir -p "$run/result" || copy_failed=1
   for f in pr-title.txt pr-body.md dev-failed.md head.bundle; do
-    [[ -f "$run/out/$f" && ! -L "$run/out/$f" ]] && cp "$run/out/$f" "$run/result/$f"
+    [[ -e "$run/out/$f" || -L "$run/out/$f" ]] || continue
+    # Why not -f だけ: symlink と hard link は srt の外のファイルを指しうる
+    if [[ -d "$run/out" && ! -L "$run/out" && -f "$run/out/$f" && ! -L "$run/out/$f" \
+      && -n "$(find "$run/out/$f" -links 1 2>/dev/null)" ]] && cp "$run/out/$f" "$run/result/$f"; then
+      :
+    else
+      copy_failed=1
+      printf 'night-run: 結果を写せなかった: %s\n' "$f" >&2
+    fi
   done
   for d in clone tmp config out; do
     [[ -e "$run/$d" || -L "$run/$d" ]] || continue
@@ -278,6 +274,21 @@ finalize() {
   done
 }
 trap finalize EXIT
+
+# token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
+# Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
+fake_token="sk-ant-oat01-night-run-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+printf '%s\n%s\n' "$claude_token" "$fake_token" | "$node_bin" "$RELAY" > "$run/relay-port" 2> "$run/relay.log" &
+relay_pid=$!
+relay_port=""
+for _ in $(seq 1 50); do
+  relay_port="$(head -n 1 "$run/relay-port" 2>/dev/null || true)"
+  [[ -z "$relay_port" ]] || break
+  kill -0 "$relay_pid" 2>/dev/null || break
+  sleep 0.1
+done
+[[ "$relay_port" =~ ^[0-9]+$ ]] || die "中継が起動しない ($run/relay.log)"
+write_srt_settings "127.0.0.1:$relay_port"
 
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 start_epoch="$(date +%s)"
@@ -334,14 +345,21 @@ result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .
       | map(last | "\(.rateLimitType // "?")=\(.utilization // "?")") | join(","))}' "$run/stream.jsonl")" \
   || result='{"rate_limits": ""}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
+# subtype は中の出力から来て理由のコメントに入るので、決まった形のものだけを使う
+case "$subtype" in
+  *[!a-z_]* | "") subtype="unknown" ;;
+esac
 
 # 公開してよいかを決める。どのファイルも本物の token と完全一致で照合し、.bin 以外のテキストは secretlint にも
-# 掛ける。照合できなかったときも「当たった」側に倒す (公開しない)
+# 掛ける。照合できなかったとき (grep の exit 2 を含む) も「当たった」側に倒す (公開しない)。
+# Why not ロケールのまま: UTF-8 では、不正なバイトを含む行で固定文字列が一致しない (BSD grep 2.6.0 で実測)
 contains_secret() {
-  local f texts=()
+  local f texts=() hit
   for f in "$@"; do
     [[ -f "$f" ]] || return 0
-    ! grep -aqF -e "$claude_token" -e "$gh_token" -- "$f" || return 0
+    hit=0
+    LC_ALL=C grep -aqF -e "$claude_token" -e "$gh_token" -- "$f" || hit=$?
+    [[ "$hit" == 1 ]] || return 0
     [[ "$f" == *.bin ]] || texts+=("$f")
   done
   ! "$SECRETLINT_BIN" --secretlintrc "$DOTFILES_DIR/.secretlintrc.json" -- ${texts[@]+"${texts[@]}"} \
@@ -359,10 +377,14 @@ publish_pr() {
   local branch="night/${issue}-${stamp}" title body="$run/pr-body.md" scan="$run/scan"
   mkdir -p "$scan"
   mkdir -p "$run/publish.git"
+  # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
+  # 手元の別の repo の履歴を取り込む。bundle であることと、default branch と履歴がつながることを先に確かめる
   if ! { pgit init --quiet --bare . \
-    && pgit fetch --quiet "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
-    && pgit fetch --quiet "$run/result/head.bundle" "HEAD:refs/heads/candidate"; } 2> "$scan/git.log"; then
-    publish_error="中が作った commit を取り込めなかった"
+    && pgit fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
+    && pgit bundle verify --quiet "$run/result/head.bundle" \
+    && pgit fetch --quiet --no-tags "$run/result/head.bundle" "HEAD:refs/heads/candidate" \
+    && pgit merge-base refs/remotes/origin/base refs/heads/candidate > /dev/null; } 2> "$scan/git.log"; then
+    publish_error="中が作った commit を取り込めなかった (bundle でないか、default branch と履歴がつながらない)"
     return 1
   fi
   if [[ -z "$(pgit rev-list -n 1 refs/remotes/origin/base..refs/heads/candidate)" ]]; then
@@ -376,10 +398,15 @@ publish_pr() {
     publish_error="照合する内容を取り出せなかった"
     return 1
   fi
-  title="$(head -n 1 "$run/result/pr-title.txt" | LC_ALL=C tr -d '\000-\037\177' | cut -c 1-200)"
+  title="$(head -n 1 "$run/result/pr-title.txt" | LC_ALL=C tr -d '\000-\037\177')"
   [[ -n "$title" ]] || title="night-run: ${repo}#${issue}"
-  printf '%s\n' "$title" > "$scan/title.txt"
-  { cat "$run/result/pr-body.md"; printf '\n\nCloses #%s\n' "$issue"; } > "$body"
+  if ! { printf '%s\n' "$title" > "$scan/title.txt" \
+    && { cat "$run/result/pr-body.md"; printf '\n\nCloses #%s\n' "$issue"; } > "$body"; }; then
+    publish_error="PR の題と本文を書けなかった"
+    return 1
+  fi
+  # gh に渡す題は、照合したファイルから読み直す
+  title="$(cat "$scan/title.txt")"
   if contains_secret "$scan/objects.bin" "$scan/log.txt" "$scan/title.txt" "$body"; then
     publish_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
     return 1
@@ -405,13 +432,20 @@ if [[ "$timed_out" == 1 ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"
 elif [[ "$subtype" == "error_max_turns" ]]; then
   reason="turn の上限 (${MAX_TURNS}) に達した。何も公開していない"
+elif [[ "$copy_failed" == 1 ]]; then
+  reason="中が書いた結果に、写せないもの (通常のファイルでないものなど) があった。何も公開していない"
 elif [[ -f "$run/result/dev-failed.md" ]]; then
   if contains_secret "$run/result/dev-failed.md"; then
     reason="/dev が止めた理由を書いたが、公開前の照合で秘密に当たる内容が見つかったので載せなかった"
-  else
+  elif { cat "$run/result/dev-failed.md"; printf '\n- run: `%s`\n' "$run_id"; } > "$run/dev-comment.md"; then
     outcome="dev-stopped"
-    comment_extra="$run/result/dev-failed.md"
+    comment_extra="$run/dev-comment.md"
+  else
+    reason="/dev が止めた理由をコメントにできなかった"
   fi
+elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]] \
+  && [[ "$rc" != 0 || "$subtype" != success ]]; then
+  reason="claude が正常に終わらなかった (終了コード ${rc}、result の subtype ${subtype})。何も公開していない"
 elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]]; then
   if publish_pr; then
     pr_url="$(tail -n 1 "$run/scan/pr-url")"

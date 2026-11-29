@@ -51,7 +51,7 @@ clone にしても、上の手口は clone の中では防げない。外で動�
   `gh` も clone の外から `--repo` を付けて呼ぶ (`--repo` が無いと、`gh` は手元の git remote から repo を決める)
 - `srt` の中から書ける `clone/`・`tmp/`・`config/`・`out/` は、どれも実行の後に残さない。agent はそのどこにでも
   git の repo (`.git/config` の `filter.<名前>.clean` など) を作れる。`srt` が `.git/config` と `.git/hooks` を必ず
-  書き込み禁止にするのは `srt` の cwd の配下だけ (下の「ファイルシステム」) で、この 3 つには効かない。残すと、
+  書き込み禁止にするのは `srt` の cwd の配下だけ (下の「ファイルシステム」) で、この 4 つには効かない。残すと、
   user が後で `cd` したときにプロンプト (Starship の `git_status`) の git が、それを `srt` の外で実行しうる
   (2026-11-29 のセキュリティレビューの指摘。実行しての確認はしていない)
 - そのため実行中は `work/<id>/` で動かし、終了時にプロセスグループを止めてから `runs/<id>/` へ移す。
@@ -125,11 +125,21 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   forwarded HTTP request bodies」)。GitHub の token を mask すると、偽の値を PR 本文に書くだけで本物が公開される。
   Claude の token でも、偽の値が会話に入った次の API 呼び出しで本物がモデルの文脈に入る。CLI の設定には、
   本文の差し替えを止める項目が無い (`sandbox-config.d.ts`)
+- bundle は、bundle であること (`git bundle verify`) と default branch と履歴がつながること (`git merge-base`) を
+  確かめてから取り込む。`git fetch` は bundle でないファイル (`gitdir: <path>` の 1 行) も repo として読み、手元の
+  別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)
+- 公開するのは、claude が終了コード 0 と `subtype: success` で終わった回だけ。上限・異常終了・結果を写せなかった回は
+  何も公開しない
+- 公開するブランチは `night/<issue>-<UTC 時刻>`。AGENTS.md のブランチ名の型の例外で、ランナーが作ったと分かるようにする
+- agent は `gh` を打たないので、PR の作成と本文に掛かる hook (`require-simplify-before-pr`・`verify-ci-before-pr`・
+  `lint-gh-body`) は夜間の PR に掛からない。`/simplify` とレビューを回したかは PR の evidence を user が merge の前に
+  読んで確かめ、CI は PR の上で見る
 - 外のスクリプトは token をシェル変数にだけ置き、export しない。`srt` は `env -i` で、許可した変数だけで起動する
   (呼び出し元の shell の設定が export した値を持ち込まない)
 - 公開の前に、外が中の結果を照合する。push する commit・tree・blob の生の中身 (`git cat-file --batch`)、
-  `git log -p`、PR の題と本文、止めた理由のコメントを、本物の token 2 つと完全一致で比べ、テキストは secretlint にも
-  掛ける。どれかに当たるか、照合そのものが失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
+  `git log -p`、PR の題と本文、止めた理由のコメントを、本物の token 2 つと完全一致で比べ (バイト単位で比べるため
+  `LC_ALL=C`。UTF-8 では不正なバイトを含む行で一致しない)、テキストは secretlint にも掛ける。secretlint は型で
+  見つかる他の秘密のためで、Claude の OAuth token の型 (`sk-ant-oat01-`) は 13.1.0 の preset に無い。どれかに当たるか、照合そのものが失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
   dotfiles では GitHub の push protection も有効 (2026-11-29 に `gh api` の `secret_scanning_push_protection` で確認)
 - `scripts/night-run.sh` が `security find-generic-password -s <service> -w` で読む。無人で読めるのは、
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
@@ -170,7 +180,7 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   `claude/` の中だが、より細かい `denyRead` は効く (README)。public にする前提の内容ではない
 - `allowRead` では、実行ディレクトリ・`~/.claude-night`・`~/.local/share/claude` (claude の本体)・dotfiles の
   `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
-  textlint)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
+  textlint。中では `gh` を打たないので hook からは使わない。外すかは試運転で決める)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
   `codex/review-prompts/` だけを開ける。dotfiles のチェックアウト
   全体は開けない (gitignore された `HANDOFF.md` や `.claude/settings.local.json` を含むため)。
   `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。例外は `~/.claude/skills`
@@ -214,7 +224,8 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 7. `srt` の中で `setsid` したプロセス (数秒待ってから `config/` に書く) を残して `srt` を終え、外で実行ディレクトリを
    別の名前へ移した後に、そのプロセスが元のパスにも移した先にも書けないこと (後始末の前提)
 8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき
-   中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)
+   中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)。試運転では、中の claude が
+   結果の置き場 (`work/<id>/out/`) に Write できること (`claude-night/settings.json` の `Edit` の許可)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
 ランナーの実際の `allowRead` での 1〜8 はまだ通していない。
@@ -229,6 +240,10 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場
+- issue の本文と題の作者の権限。外はコメントだけを書き込み権限で絞り、本文はそのまま渡す。第三者の issue は
+  `agent-ready` が付いた後も作者が本文を編集できるので、選定 (#560) で作者の権限を見る
+- `/private/tmp` の直下には、同じ user の他のディレクトリ (`cc-daemon-<uid>` など) があり、`denyRead` に入っていない。
+  `/tmp` を丸ごと塞げるかは、中の道具が使う一時ファイルの置き場と合わせて決める
 - hook は `srt` の中で動くので、sandbox の外へ出ることを前提にした
   hook (`excludedCommands` の `gh *` を当てにするものなど) は、中では認証を持たない。その扱い
 

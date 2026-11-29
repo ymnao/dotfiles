@@ -145,7 +145,7 @@ commit() {
   git add change.txt >&2 && git commit -q -m "${2:-feat: change}" >&2
 }
 material() {
-  printf 'feat: 変更する\n' > "$NR_OUT/pr-title.txt"
+  printf '%s\n' "${2:-feat: 変更する}" > "$NR_OUT/pr-title.txt"
   printf '## Summary\n%s\n' "${1:-本文}" > "$NR_OUT/pr-body.md"
 }
 case "${STUB_CLAUDE:-pr}" in
@@ -154,6 +154,29 @@ case "${STUB_CLAUDE:-pr}" in
   pr-secret-message) commit "hello" "feat: gh-tok を足す"; material ;;
   pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
   pr-secretlint) commit "hello"; material "STUB-SECRET-PATTERN" ;;
+  pr-secret-title) commit "hello"; material "本文" "feat: gh-tok を足す" ;;
+  pr-secret-binary)
+    # git log -p は "Binary files differ" としか出さないので、生の object の照合だけが拾う
+    printf 'a\000b claude-tok\n' > blob.bin
+    git add blob.bin >&2 && git commit -q -m "feat: binary" >&2
+    material
+    ;;
+  pr-secret-utf8)
+    # 不正な UTF-8 のバイトの直後の token。長い commit メッセージで、objects.bin の先頭に NUL が来ないようにする
+    printf 'x\343claude-tok\n' > change.txt
+    git add change.txt >&2 && git commit -q -m "$(head -c 80000 /dev/zero | tr '\0' a)" >&2
+    material
+    ;;
+  pr-gitfile) printf 'gitdir: %s/.git\n' "$STUB_PRIVATE" > "$NR_OUT/head.bundle"; material ;;
+  pr-orphan)
+    # default branch と履歴のつながらない commit (bundle としては正しい)
+    git checkout -q --orphan orphan >&2 && git rm -rq --cached . >&2
+    commit "orphan" "feat: orphan"
+    material
+    ;;
+  pr-unreadable) commit "hello"; material; chmod 000 "$NR_OUT/pr-title.txt" ;;
+  pr-error) commit "hello"; material ;;
+  dev-failed-hardlink) ln "$STUB_LOG/outside.jsonl" "$NR_OUT/dev-failed.md" ;;
   pr-no-commit) material ;;
   dev-failed) printf 'step 4 で止めた\n' > "$NR_OUT/dev-failed.md" ;;
   dev-failed-secret) printf 'token は claude-tok\n' > "$NR_OUT/dev-failed.md" ;;
@@ -163,6 +186,10 @@ esac
 case "${STUB_CLAUDE:-pr}" in
   max_turns)
     printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":5,"duration_ms":100,"total_cost_usd":0.5}\n'
+    exit 1
+    ;;
+  pr-error)
+    printf '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":3,"duration_ms":100,"total_cost_usd":0.1}\n'
     exit 1
     ;;
   hang)
@@ -193,6 +220,13 @@ git -C "$seed" add README
 git -C "$seed" -c user.name=t -c user.email=t@example.com commit -q -m base
 git clone -q --bare "$seed" "$REMOTE"
 git -C "$REMOTE" config gc.auto 0
+PRIVATE="$WORKDIR/private"
+git clone -q "$seed" "$PRIVATE"
+git -C "$PRIVATE" config gc.auto 0
+git -C "$PRIVATE" config maintenance.auto false
+printf 'private\n' > "$PRIVATE/secret-notes.txt"
+git -C "$PRIVATE" add secret-notes.txt
+git -C "$PRIVATE" -c user.name=t -c user.email=t@example.com commit -q -m "private: unrelated"
 
 pass=0
 fail=0
@@ -225,7 +259,7 @@ run_case() {
   night_branches | while read -r ref; do git -C "$REMOTE" update-ref -d "$ref"; done
   local rc=0 a
   {
-    printf 'export STUB_LOG=%q\n' "$C/log"
+    printf 'export STUB_LOG=%q\nexport STUB_PRIVATE=%q\n' "$C/log" "$PRIVATE"
     for a in "$@"; do printf 'export %q\n' "$a"; done
   } > "$STUB/case.env"
   printf 'stdin-must-not-reach-claude\n' | env HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" \
@@ -371,7 +405,7 @@ check "pr: 中継を止める" not alive "$(cat "$C/log/relay-pid")"
 check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|gh-tok' "$RUN"
 
 # --- 3. 公開前の照合 ---
-for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint; do
+for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary; do
   run_case "$kind" STUB_CLAUDE="$kind"
   check "$kind: exit 2" eq "$RC" 2
   check "$kind: 何も公開しない" published_nothing
@@ -380,6 +414,31 @@ for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint; do
   check "$kind: コメントに token を書かない" not grep -qE 'claude-tok|gh-tok' "$C/log/comment.md"
   check "$kind: usage.tsv の outcome" eq "$(col 4)" runner-failed
 done
+# Why not grep -q: 見つけた時点で grep が終わり、locale が SIGPIPE で落ちて pipefail がパイプごと偽にする
+if locale -a 2>/dev/null | grep -x 'en_US.UTF-8' > /dev/null; then
+  run_case pr-secret-utf8 STUB_CLAUDE=pr-secret-utf8 LC_ALL=en_US.UTF-8
+  check "pr-secret-utf8: UTF-8 のロケールでも不正なバイトの後の token を拾って exit 2" eq "$RC" 2
+  check "pr-secret-utf8: 何も公開しない" published_nothing
+fi
+run_case pr-gitfile STUB_CLAUDE=pr-gitfile
+check "pr-gitfile: bundle でない head.bundle は取り込まずに exit 2" eq "$RC" 2
+check "pr-gitfile: 何も公開しない" published_nothing
+check "pr-gitfile: 理由をコメントする" contains "取り込めなかった" "$C/log/comment.md"
+run_case pr-orphan STUB_CLAUDE=pr-orphan
+check "pr-orphan: default branch と履歴のつながらない bundle は取り込まずに exit 2" eq "$RC" 2
+check "pr-orphan: 何も公開しない" published_nothing
+run_case pr-unreadable STUB_CLAUDE=pr-unreadable
+check "pr-unreadable: 読めない結果があれば exit 2" eq "$RC" 2
+check "pr-unreadable: 何も公開しない" published_nothing
+check "pr-unreadable: agent-failed を付ける" labeled
+check "pr-unreadable: 理由をコメントする" contains "写せない" "$C/log/comment.md"
+for d in clone tmp config out; do
+  check "pr-unreadable: それでも $d/ を消す" absent "$RUN/$d"
+done
+run_case pr-error STUB_CLAUDE=pr-error
+check "pr-error: 異常終了した回は材料があっても exit 2" eq "$RC" 2
+check "pr-error: 何も公開しない" published_nothing
+check "pr-error: 理由をコメントする" contains "正常に終わらなかった" "$C/log/comment.md"
 run_case pr-no-commit STUB_CLAUDE=pr-no-commit
 check "pr-no-commit: exit 2" eq "$RC" 2
 check "pr-no-commit: 何も公開しない" published_nothing
@@ -389,7 +448,8 @@ check "pr-no-commit: 理由をコメントする" contains "PR の材料" "$C/lo
 run_case dev-failed STUB_CLAUDE=dev-failed
 check "dev-failed: exit 2" eq "$RC" 2
 check "dev-failed: 何も公開しない" published_nothing
-check "dev-failed: 止めた理由をそのままコメントする" eq "$(cat "$C/log/comment.md")" "step 4 で止めた"
+check "dev-failed: 止めた理由をコメントする" has_line "step 4 で止めた" "$C/log/comment.md"
+check "dev-failed: コメントに run の id を足す" contains "- run: \`ymnao__example-42-" "$C/log/comment.md"
 check "dev-failed: agent-failed を付ける" labeled
 check "dev-failed: usage.tsv の outcome" eq "$(col 4)" dev-stopped
 run_case dev-failed-secret STUB_CLAUDE=dev-failed-secret
@@ -399,7 +459,10 @@ check "dev-failed-secret: 照合で止めたとコメントする" contains "公
 check "dev-failed-secret: agent-failed を付ける" labeled
 run_case dev-failed-link STUB_CLAUDE=dev-failed-link
 check "dev-failed-link: symlink の止めた理由は読まない" not contains "outside" "$C/log/comment.md"
-check "dev-failed-link: 材料が無いとコメントする" contains "PR の材料" "$C/log/comment.md"
+check "dev-failed-link: 写せないとコメントする" contains "写せない" "$C/log/comment.md"
+run_case dev-failed-hardlink STUB_CLAUDE=dev-failed-hardlink
+check "dev-failed-hardlink: hard link の止めた理由は読まない" not contains "outside" "$C/log/comment.md"
+check "dev-failed-hardlink: 写せないとコメントする" contains "写せない" "$C/log/comment.md"
 
 # --- 5. 材料が無い・上限・シグナル ---
 run_case nothing STUB_CLAUDE=nothing

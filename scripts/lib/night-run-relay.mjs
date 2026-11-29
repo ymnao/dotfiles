@@ -17,6 +17,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
+import { pipeline } from 'node:stream';
 import { timingSafeEqual } from 'node:crypto';
 
 const UPSTREAM = 'api.anthropic.com';
@@ -26,7 +27,7 @@ const HOP_BY_HOP = new Set([
   'transfer-encoding', 'upgrade', 'te', 'trailer', 'host',
 ]);
 
-// 1 回の claude -p で数百回呼ぶので、api.anthropic.com への TLS の接続を使い回す
+// claude -p は turn ごとに呼ぶので、api.anthropic.com への TLS の接続を使い回す
 const upstreamAgent = new https.Agent({ keepAlive: true });
 
 function log(method, path, status) {
@@ -85,7 +86,10 @@ const server = http.createServer((req, res) => {
         if (!HOP_BY_HOP.has(name)) out[name] = value;
       }
       res.writeHead(up.statusCode, out);
-      up.pipe(res);
+      // Why not up.pipe(res): 上流が途中で閉じても res を終えず、claude が応答を待ち続ける
+      pipeline(up, res, (err) => {
+        if (err) log(req.method, path, `stream-error ${err.code ?? ''}`);
+      });
     },
   );
   upstream.on('error', (err) => {
@@ -96,7 +100,10 @@ const server = http.createServer((req, res) => {
       deny(res, req.method, path, 502);
     }
   });
-  req.on('aborted', () => upstream.destroy());
+  // claude が応答の途中で切ったら、上流も止める
+  res.on('close', () => {
+    if (!res.writableFinished) upstream.destroy();
+  });
   req.pipe(upstream);
 });
 

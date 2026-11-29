@@ -399,6 +399,7 @@ push・PR の作成・issue へのコメントとラベルは、終了後にラ�
   書き込み権限のある人のものだけが入っている
 - step 1 の timeline の `gh api`: 「この issue を参照している open な issue」の JSON を Read する
 - `/issue` step 4 と `/pr` step 1 の default branch: 「default branch」の値
+- step 1a の backlog の煙探知は行わない (`gh issue list` が届かない)
 
 **`/pr` の進め方**: step 5c の push はしない。`/pr` は step 1 (gather-branch-info まで)・3・4・6 を行い、
 step 2・2a・7・8 は行わない。step 6 の `## 追跡先` の open 合計は「未計測 (非対話。GitHub に
@@ -419,11 +420,11 @@ step 2・2a・7・8 は行わない。step 6 の `## 追跡先` の open 合計�
 - step 5b で昇格候補が出た
 - `/pr` step 4 で `classify-risk.sh` が tier=high を返した (レビュー修正の commit で
   tier が上がることがあるので見直す。codex-review を回す前に止める)、または分類に
-  (b)/(c) が 1 件でもある
+  (b)/(c) が 1 件でもある、または Draft 判定が draft になった (ランナーは PR を draft で作らない)
 
 **止め方**: 入口で止まるときを除き、PR の材料を書かずに終わるときは `<out>/dev-failed.md` に
 Write して終える。ランナーがそれを issue にコメントし、`agent-failed` を付ける。
-書くのは、止まった step と理由、`git branch --show-current` と `git rev-parse HEAD` の出力。
+書くのは、止まった step と理由 (ブランチと commit は GitHub に push されないので書かない。ランナーが run の id を足す)。
 finding は `file:line` と 1 行の要約までにする (repo が public なら、未修正の欠陥の再現手順を
 人の確認なしに公開することになるため)。failure scenario などの詳細は、最後の出力にだけ書く。
 `pr-title.txt` と `pr-body.md` は書かない (両方あると、ランナーは止めた理由の方を使う)。
