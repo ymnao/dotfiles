@@ -6,7 +6,8 @@ set -euo pipefail
 # 検証観点:
 #   1. --print-srt-settings: ~ と日常セッションの一時ディレクトリを denyRead し、allowRead に ~ と
 #      Keychain・.ssh の祖先と dotfiles のチェックアウト全体が無く、allowWrite は実行ディレクトリの中だけ
-#   2. PR ができた: exit 0、印を付けない、clone を消す、claude と srt に渡す値、usage.tsv の行
+#   2. PR ができた: exit 0、印を付けない、claude と srt に渡す値、usage.tsv の行。実行ディレクトリを work/ から
+#      runs/ へ移し、srt の中から書けた clone/ tmp/ config/ を消して transcript の通常ファイルだけを残す
 #   3. PR の判定: 着手前からあって head が動かない PR と、別の issue の PR は数えない
 #   4. /dev が止めた印: この実行中のコメントと agent-failed の組だけを数える
 #   5. turn と時間の上限: PR があっても印を付け、コメントに PR を書く
@@ -72,6 +73,9 @@ cat > "$STUB_LOG/srt-stdin"
 for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN GH_TOKEN GIT_CONFIG_GLOBAL GIT_TERMINAL_PROMPT XDG_CONFIG_HOME TMPDIR ANTHROPIC_API_KEY; do
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
+for name in settings.json CLAUDE.md hooks skills rules agents; do
+  printf '%s=%s\n' "$name" "$(readlink "$CLAUDE_CONFIG_DIR/$name")"
+done > "$STUB_LOG/srt-links"
 shift 3
 exec "$@"
 EOF
@@ -91,6 +95,14 @@ cat > "$STUB/claude" <<'EOF'
 printf '%s\n' "$@" > "$STUB_LOG/claude-args"
 pwd -P > "$STUB_LOG/claude-cwd"
 printf '%s\n' "$$" > "$STUB_LOG/claude-pid"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/p/sub" "$CLAUDE_CONFIG_DIR/.git" "$TMPDIR/.git"
+printf 'transcript\n' > "$CLAUDE_CONFIG_DIR/projects/p/s.jsonl"
+printf 'nested\n' > "$CLAUDE_CONFIG_DIR/projects/p/sub/t.jsonl"
+printf 'other\n' > "$CLAUDE_CONFIG_DIR/projects/p/note.txt"
+printf 'outside\n' > "$STUB_LOG/outside.jsonl"
+ln -s "$STUB_LOG/outside.jsonl" "$CLAUDE_CONFIG_DIR/projects/p/link.jsonl"
+printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_DIR/.git/config"
+: > "$TMPDIR/.git/config"
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":"unexpected"}\n'
@@ -153,6 +165,13 @@ run_case() {
     bash "$TARGET" "${CASE_REPO:-ymnao/example}" 42 > "$C/out" 2> "$C/err" || rc=$?
   RC="$rc"
   RUN="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+  # srt の中から見えたパス (実行中の work/ の側)。物理パスは srt と claude の stub の pwd -P と比べる
+  WORK="${RUN%/runs/*}/work/${RUN##*/}"
+  WORKP=""
+  if [ -n "$RUN" ]; then
+    WORKP="$(cd "$RUN" && pwd -P)"
+    WORKP="${WORKP%/runs/*}/work/${WORKP##*/}"
+  fi
   USAGE_ROW="$(tail -n 1 "$C/home/.local/state/night-run/usage.tsv" 2>/dev/null || true)"
 }
 col() { printf '%s\n' "$USAGE_ROW" | cut -f "$1"; }
@@ -177,11 +196,11 @@ check "print: allowRead に ~・Keychain・.ssh・dotfiles 全体とその祖先
 check "print: allowRead に hook と skill の実体がある" \
   jq_ok --arg d "$REPO_ROOT" '.filesystem.allowRead | index("\($d)/claude") and index("\($d)/agents")' "$settings"
 check "print: allowRead に実行ディレクトリが 1 つある" \
-  jq_ok '.filesystem.allowRead | map(select(test("/night-run/runs/ymnao__example-42-[^/]+$"))) | length == 1' "$settings"
+  jq_ok '.filesystem.allowRead | map(select(test("/night-run/work/ymnao__example-42-[^/]+$"))) | length == 1' "$settings"
 check "print: allowWrite は実行ディレクトリの clone と tmp と config だけ" \
-  eq "$(jq -r '.filesystem.allowWrite | map(sub(".*/runs/[^/]+"; "RUN")) | join(",")' "$settings")" "RUN/clone,RUN/tmp,RUN/config"
+  eq "$(jq -r '.filesystem.allowWrite | map(sub(".*/work/[^/]+"; "RUN")) | join(",")' "$settings")" "RUN/clone,RUN/tmp,RUN/config"
 check "print: denyWrite は config の symlink 6 つ" \
-  eq "$(jq -r '.filesystem.denyWrite | map(sub(".*/runs/[^/]+"; "RUN")) | join(",")' "$settings")" \
+  eq "$(jq -r '.filesystem.denyWrite | map(sub(".*/work/[^/]+"; "RUN")) | join(",")' "$settings")" \
   "RUN/config/settings.json,RUN/config/CLAUDE.md,RUN/config/hooks,RUN/config/skills,RUN/config/rules,RUN/config/agents"
 check "print: 置換されない印が残らない" not grep -qE '\{(RUN|DOTFILES|UID)\}' "$settings"
 
@@ -191,29 +210,37 @@ check "pr: exit 0" eq "$RC" 0
 check "pr: agent-failed を付けない" not gh_called "issue edit"
 check "pr: コメントしない" not gh_called "issue comment"
 check "pr: 実行ディレクトリがある" test -n "$RUN"
-check "pr: clone を消す (権限の無いディレクトリを含んでも)" absent "$RUN/clone"
-check "pr: GitHub から clone する" has_line "clone --quiet https://github.com/ymnao/example.git $RUN/clone" "$C/log/git.log"
-check "pr: srt の cwd は書き込みを許さない空の cwd/" eq "$(cat "$C/log/srt-cwd")" "$(cd "$RUN" && pwd -P)/cwd"
+check "pr: 実行中の work/ は残さない" absent "$WORK"
+for d in clone tmp config; do
+  check "pr: srt の中から書けた $d/ を消す (権限の無いディレクトリや .git を含んでも)" absent "$RUN/$d"
+done
+check "pr: transcript を写す" eq "$(cat "$RUN/transcript/p/s.jsonl")" transcript
+check "pr: 下の階層の transcript も写す" eq "$(cat "$RUN/transcript/p/sub/t.jsonl")" nested
+check "pr: jsonl 以外は写さない" absent "$RUN/transcript/p/note.txt"
+check "pr: transcript の symlink は辿らない" absent "$RUN/transcript/p/link.jsonl"
+check "pr: config/ に仕込んだ git の filter を実行しない" absent "$C/log/pwned"
+check "pr: GitHub から clone する" has_line "clone --quiet https://github.com/ymnao/example.git $WORK/clone" "$C/log/git.log"
+check "pr: srt の cwd は書き込みを許さない空の cwd/" eq "$(cat "$C/log/srt-cwd")" "$WORKP/cwd"
 check "pr: cwd/ は空のまま" eq "$(ls -A "$RUN/cwd")" ""
 check "pr: claude は symlink を辿った実体のパスで渡す" has_line "NR_CLAUDE_BIN=$STUB/links/../claude" "$C/log/srt-env"
-check "pr: claude は clone の中で起動する" eq "$(cat "$C/log/claude-cwd")" "$(cd "$RUN" && pwd -P)/clone"
+check "pr: claude は clone の中で起動する" eq "$(cat "$C/log/claude-cwd")" "$WORKP/clone"
 check "pr: ランナーの stdin を srt に渡さない" eq "$(cat "$C/log/srt-stdin")" ""
 check "pr: claude に dontAsk を渡す" eq "$(arg_after --permission-mode)" dontAsk
 check "pr: claude に turn の上限を渡す" eq "$(arg_after --max-turns)" 7
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
-  eq "$(tail -n 1 "$C/log/claude-args")" "$RUN/CONDITIONS.md を読み、/dev 42 を非対話で実行する"
+  eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"
 check "pr: CONDITIONS.md に issue がある" contains "ymnao/example#42" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に非対話がある" contains "非対話" "$RUN/CONDITIONS.md"
-check "pr: srt に生成した設定を渡す" eq "$(cat "$C/log/srt-settings-path")" "$RUN/srt-settings.json"
-for line in CLAUDE_CODE_OAUTH_TOKEN=claude-tok GH_TOKEN=gh-tok "CLAUDE_CONFIG_DIR=$RUN/config" GIT_TERMINAL_PROMPT=0 \
-  ANTHROPIC_API_KEY= "GIT_CONFIG_GLOBAL=$RUN/git/config" "TMPDIR=$RUN/tmp" "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-}"; do
+check "pr: srt に生成した設定を渡す" eq "$(cat "$C/log/srt-settings-path")" "$WORK/srt-settings.json"
+for line in CLAUDE_CODE_OAUTH_TOKEN=claude-tok GH_TOKEN=gh-tok "CLAUDE_CONFIG_DIR=$WORK/config" GIT_TERMINAL_PROMPT=0 \
+  ANTHROPIC_API_KEY= "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-}"; do
   check "pr: srt の環境に ${line%%=*}=${line#*=}" has_line "$line" "$C/log/srt-env"
 done
 for name in settings.json CLAUDE.md hooks skills rules agents; do
-  check "pr: config/$name は ~/.claude-night/$name への symlink" eq "$(readlink "$RUN/config/$name")" "$C/home/.claude-night/$name"
+  check "pr: config/$name は ~/.claude-night/$name への symlink" has_line "$name=$C/home/.claude-night/$name" "$C/log/srt-links"
 done
-check "pr: git の attributes を無いファイルへ向ける" has_line "	attributesFile = $RUN/git/attributes" "$RUN/git/config"
-check "pr: git の ignore を無いファイルへ向ける" has_line "	excludesFile = $RUN/git/ignore" "$RUN/git/config"
+check "pr: git の attributes を無いファイルへ向ける" has_line "	attributesFile = $WORK/git/attributes" "$RUN/git/config"
+check "pr: git の ignore を無いファイルへ向ける" has_line "	excludesFile = $WORK/git/ignore" "$RUN/git/config"
 check "pr: attributes のファイルは作らない" absent "$RUN/git/attributes"
 check "pr: commit の名前は PAT の user の noreply" has_line "	email = 1+night-bot@users.noreply.github.com" "$RUN/git/config"
 check "pr: 外の gh は api user のほかすべて --repo 付き" \
@@ -275,7 +302,10 @@ check "timeout: claude の子プロセスまで止める" not alive "$(cat "$C/l
 check "timeout: usage.tsv の outcome" eq "$(col 4)" runner-failed
 check "timeout: result が無い subtype" eq "$(col 6)" none
 check "timeout: result が無くても使用率を書く" eq "$(col 11)" "five_hour=0.1,seven_day=0.42"
-check "timeout: clone を消す" absent "$RUN/clone"
+for d in clone tmp config; do
+  check "timeout: $d/ を消す" absent "$RUN/$d"
+done
+check "timeout: transcript を写す" eq "$(cat "$RUN/transcript/p/s.jsonl")" transcript
 
 C="$WORKDIR/case-signal"
 mkdir -p "$C/home/.claude-night" "$C/log"
@@ -292,6 +322,9 @@ RC=0
 wait "$runner" || RC=$?
 check "signal: TERM で exit 1" eq "$RC" 1
 check "signal: claude の子プロセスまで止める" not alive "$(cat "$C/log/child-pid" 2>/dev/null || echo 0)"
+signal_run="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+check "signal: 実行ディレクトリを runs/ へ移す" test -n "$signal_run"
+check "signal: config/ を消す" absent "$signal_run/config"
 
 # --- 6. gh が失敗した ---
 run_case gh-fail STUB_GH_FAIL="issue view"

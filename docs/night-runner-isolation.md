@@ -46,9 +46,19 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 - clone は GitHub から取る。手元のパスからの clone は objects を hardlink で本体と共有し、`--shared` と
   `--reference` は本体の objects を参照する (<https://git-scm.com/docs/git-clone>)
 - `srt` の外では、clone の中で git を打たない。`gh` も clone の外から `--repo` を付けて呼ぶ
-  (`--repo` が無いと、`gh` は手元の git remote から repo を決める)。PR の特定は `gh`、後始末は clone の削除だけにする
-- 失敗した clone を user が調べるときも、ログとファイルだけを見る。shell で中へ `cd` すると、プロンプトが
-  git の状態を読みに行く (推測)
+  (`--repo` が無いと、`gh` は手元の git remote から repo を決める)。PR の特定は `gh` で行う
+- `srt` の中から書ける `clone/`・`tmp/`・`config/` は、どれも実行の後に残さない。agent はそのどこにでも
+  git の repo (`.git/config` の `filter.<名前>.clean` など) を作れる。`srt` が `.git/config` と `.git/hooks` を必ず
+  書き込み禁止にするのは `srt` の cwd の配下だけ (下の「ファイルシステム」) で、この 3 つには効かない。残すと、
+  user が後で `cd` したときにプロンプト (Starship の `git_status`) の git が、それを `srt` の外で実行しうる
+  (2026-11-29 のセキュリティレビューの指摘。実行しての確認はしていない)
+- そのため実行中は `work/<id>/` で動かし、終了時にプロセスグループを止めてから `runs/<id>/` へ移す。
+  移した後で transcript (`config/projects/` の `*.jsonl` の通常ファイル) だけを `transcript/` へ写し、3 つを消す。
+  先に移すのは、`setsid` などで `srt` のプロセスグループから抜けたプロセスには KILL が届かず、その場で
+  消しても同じパスを作り直せるため。移した後のパスは `allowWrite` に無いので書けない (推定。下の
+  「実機の確認手順」の 7)
+- 残る `runs/<id>/` には、agent が書けたファイルは transcript の写ししか無い。それでも中身は agent の出力なので、
+  開くときはエディタや `cat` で読むだけにする
 
 ## 前提の実測 (2026-11-20、`@anthropic-ai/sandbox-runtime@0.0.83`)
 
@@ -146,7 +156,8 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
   だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける。
   `allowRead` は `denyRead` に優先する (README) ので、`~/Library/Keychains` や `~/.ssh` を含む親
   (`~` や `~/Library`) は書かず、葉に近いパスだけを書く
-- `allowWrite` は、実行ディレクトリの `clone/`・`tmp/` (`CLAUDE_CODE_TMPDIR` で渡す)・`config/` だけ。
+- `allowWrite` は、実行中の実行ディレクトリ (`work/<id>/`) の `clone/`・`tmp/` (`CLAUDE_CODE_TMPDIR` で渡す)・
+  `config/` だけ。終了後の扱いは「作業場所」の節。
   `CLAUDE_CONFIG_DIR` は実行ごとの `config/` にし、中に `~/.claude-night` の settings / CLAUDE.md / hooks / skills /
   rules / agents への symlink を張る。`~/.claude-night` には書かせないので、ある実行が置いた設定・memory・MCP の
   定義は次の実行に残らない。本体のチェックアウトと dotfiles も入れないので、本体の `.git` と、共有する hook /
@@ -181,9 +192,11 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
    (README は trustd 経由の持ち出しの経路が開くと警告している)
 6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
    になること (`/pr` は skill のスクリプトを `$HOME/.claude/skills/...` で呼ぶので、そこだけを開けている)
+7. `srt` の中で `setsid` したプロセス (数秒待ってから `config/` に書く) を残して `srt` を終え、外で実行ディレクトリを
+   別の名前へ移した後に、そのプロセスが元のパスにも移した先にも書けないこと (後始末の前提)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
-ランナーの実際の `allowRead` での 1〜6 はまだ通していない。
+ランナーの実際の `allowRead` での 1〜7 はまだ通していない。
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 

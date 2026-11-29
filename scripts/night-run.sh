@@ -11,9 +11,10 @@
 #
 # - srt の外では clone の中で git を打たない。PR の特定は gh --repo で行う
 #   (理由は docs/night-runner-isolation.md の「作業場所」)
-# - 実行ディレクトリ: ~/.local/state/night-run/runs/<owner>__<repo>-<issue>-<UTC 時刻>/
-#   CONDITIONS.md / srt-settings.json / stream.jsonl / stderr.log / tmp/ / git/ / config/ (CLAUDE_CONFIG_DIR。
-#   ~/.claude-night への symlink と、この実行の transcript)。clone/ は終了時に消す
+# - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
+#   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / srt-settings.json / stream.jsonl / stderr.log / git/ /
+#   transcript/ (この実行の transcript の写し) が残る。srt の中から書けた clone/ / tmp/ / config/
+#   (CLAUDE_CONFIG_DIR) は、移した後に消す
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
@@ -86,10 +87,12 @@ TIMEOUT_SEC="${TIMEOUT_SEC:-$((10#$TIMEOUT_MIN * 60))}"
 command -v jq >/dev/null || die "jq が無い"
 
 run_id="${repo/\//__}-${issue}-$(date -u +%Y%m%dT%H%M%SZ)"
-run="$STATE_DIR/runs/$run_id"
-mkdir -p "$STATE_DIR/runs"
+run="$STATE_DIR/work/$run_id"
+final="$STATE_DIR/runs/$run_id"
+mkdir -p "$STATE_DIR/work" "$STATE_DIR/runs"
 chmod 700 "$STATE_DIR"
 mkdir "$run"
+work="$run"
 mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd"
 
 # denyWrite は config/ に張る symlink (NIGHT_LINKS) から作る。張り替えられると、その実行の設定や hook が差し替わる
@@ -169,13 +172,33 @@ prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 start_epoch="$(date +%s)"
 
-cleanup() {
-  if [[ -d "$run/clone" && ! -L "$run/clone" ]]; then
-    chmod -R u+rwx "$run/clone" 2>/dev/null || true
-    rm -rf "$run/clone" || printf 'night-run: clone を消せなかった: %s\n' "$run/clone" >&2
+# srt の中から書けた clone/ tmp/ config/ には、agent が git の設定や filter を仕込める。残すと、user が後で
+# cd したときにプロンプトの git がそれを srt の外で実行する。先に実行ディレクトリを allowWrite に無い runs/ へ
+# 移し、transcript の通常ファイルだけを写してから 3 つを消す。
+# Why not その場で消すだけ: srt のプロセスグループから setsid などで抜けたプロセスは KILL が届かず、
+# 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
+finalize() {
+  [[ "$run" == "$work" ]] || return 0
+  if mv "$work" "$final"; then
+    run="$final"
+  else
+    printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
+  local f rel d
+  if [[ -d "$run/config/projects" && ! -L "$run/config/projects" ]]; then
+    while IFS= read -r -d '' f; do
+      rel="${f#"$run/config/projects/"}"
+      mkdir -p "$run/transcript/$(dirname "$rel")" && cp "$f" "$run/transcript/$rel" \
+        || printf 'night-run: transcript を写せなかった: %s\n' "$rel" >&2
+    done < <(find "$run/config/projects" -type f -name '*.jsonl' -print0)
+  fi
+  for d in clone tmp config; do
+    [[ -e "$run/$d" || -L "$run/$d" ]] || continue
+    [[ -L "$run/$d" ]] || chmod -R u+rwx "$run/$d" 2>/dev/null || true
+    rm -rf "${run:?}/$d" || printf 'night-run: %s を消せなかった: %s\n' "$d" "$run/$d" >&2
+  done
 }
-trap cleanup EXIT
+trap finalize EXIT
 
 # Why not 前景で実行して timeout(1) で止める: macOS に timeout が無く、claude の子プロセスまで止めたい。
 # set -m で srt を独立したプロセスグループに入れ、グループごとシグナルを送る。
@@ -220,6 +243,7 @@ wait "$watch_pid" 2>/dev/null || true
 kill -KILL -- "-$srt_pid" 2>/dev/null || true
 trap - INT TERM
 set +m
+finalize
 duration_sec=$(( $(date +%s) - start_epoch ))
 
 # 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
