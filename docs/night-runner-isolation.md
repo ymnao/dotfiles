@@ -7,8 +7,9 @@ turn と時間の上限は #432 の決定事項が正本で、ここでは扱わ
 ## 決定
 
 **`claude -p` のプロセスを丸ごと sandbox-runtime (`srt`) で囲み、同じ macOS ユーザーで動かす。**
-`~` を丸ごと `denyRead` で塞ぎ、ランナーに要るパスだけを `allowRead` で開ける。資格情報は、
-ランナー専用のものを環境変数で渡す。作業場所は、issue ごとに GitHub から取る使い捨ての clone にする。
+`~` を丸ごと `denyRead` で塞ぎ、ランナーに要るパスだけを `allowRead` で開ける。**`srt` の中には秘密を
+1 つも渡さない**: Claude の認証は外の中継がヘッダーだけを差し替え、GitHub への書き込みは外のスクリプトが
+公開前の照合を通してから行う (「資格情報」)。作業場所は、issue ごとに GitHub から取る使い捨ての clone にする。
 
 - 公式は、権限の確認を外した無人実行を「container / VM / sandbox runtime」の中で動かすよう
   書いている (<https://code.claude.com/docs/en/sandbox-environments>)。この決定はその 3 つのうちの 1 つ
@@ -45,19 +46,21 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 
 - clone は GitHub から取る。手元のパスからの clone は objects を hardlink で本体と共有し、`--shared` と
   `--reference` は本体の objects を参照する (<https://git-scm.com/docs/git-clone>)
-- `srt` の外では、clone の中で git を打たない。`gh` も clone の外から `--repo` を付けて呼ぶ
-  (`--repo` が無いと、`gh` は手元の git remote から repo を決める)。PR の特定は `gh` で行う
-- `srt` の中から書ける `clone/`・`tmp/`・`config/` は、どれも実行の後に残さない。agent はそのどこにでも
+- `srt` の外では、clone の中で git を打たない。中は作った commit を `git bundle` にして結果の置き場 (`out/`) に書き、
+  外はそれを自分で作った bare repo (`publish.git`、global と system の git 設定を読まない) に取り込んでから push する。
+  `gh` も clone の外から `--repo` を付けて呼ぶ (`--repo` が無いと、`gh` は手元の git remote から repo を決める)
+- `srt` の中から書ける `clone/`・`tmp/`・`config/`・`out/` は、どれも実行の後に残さない。agent はそのどこにでも
   git の repo (`.git/config` の `filter.<名前>.clean` など) を作れる。`srt` が `.git/config` と `.git/hooks` を必ず
   書き込み禁止にするのは `srt` の cwd の配下だけ (下の「ファイルシステム」) で、この 3 つには効かない。残すと、
   user が後で `cd` したときにプロンプト (Starship の `git_status`) の git が、それを `srt` の外で実行しうる
   (2026-11-29 のセキュリティレビューの指摘。実行しての確認はしていない)
 - そのため実行中は `work/<id>/` で動かし、終了時にプロセスグループを止めてから `runs/<id>/` へ移す。
-  移した後で transcript (`config/projects/` の `*.jsonl` の通常ファイル) だけを `transcript/` へ写し、3 つを消す。
+  移した後で transcript (`config/projects/` の `*.jsonl` の通常ファイル) を `transcript/` へ、`out/` の決まった名前の
+  通常ファイルを `result/` へ写し、4 つを消す。
   先に移すのは、`setsid` などで `srt` のプロセスグループから抜けたプロセスには KILL が届かず、その場で
   消しても同じパスを作り直せるため。移した後のパスは `allowWrite` に無いので書けない (推定。下の
   「実機の確認手順」の 7)
-- 残る `runs/<id>/` には、agent が書けたファイルは transcript の写ししか無い。それでも中身は agent の出力なので、
+- 残る `runs/<id>/` には、agent が書けたファイルは transcript と結果の写ししか無い。それでも中身は agent の出力なので、
   開くときはエディタや `cat` で読むだけにする
 
 ## 前提の実測 (2026-11-20、`@anthropic-ai/sandbox-runtime@0.0.83`)
@@ -78,7 +81,7 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 `srt` は、Keychain をファイル (`~/Library/Keychains`) の読み取りとして塞ぐ。そのため、`denyRead` が
 `~/Library/Keychains` を覆っていることが、この方式の前提になる。`~` を丸ごと塞ぐ形でも覆えることは、
 最後の行で確かめた。home の外 (`/Library/Keychains` など) は `~` では覆えないので、別に確かめる。
-claude 自身の認証も Keychain からは読めなくなる (推定) ので、「資格情報」の節の環境変数で渡す。
+claude 自身の認証も Keychain からは読めなくなる (推定) ので、「資格情報」の節の中継で認証する。
 
 ## `claude -p` の実測 (2026-11-26、`srt` 0.0.83、Claude Code 2.1.326、macOS 26.6.2)
 
@@ -103,41 +106,55 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 ## 資格情報
 
-`srt` の外で動く起動スクリプト (#432 の `scripts/night-run.sh`) が資格情報を読み出し、環境変数で
-`srt` の中へ渡す。中の agent からは、その値も読める (起動後のプロセスが持つ環境変数を剥がせない
-ことは [ai-operations.md §10](ai-operations.md#sandbox-の外側の-credential-保護--scrub-は入れない298))。
-だから中に渡すのは、漏れても被害がランナーの範囲に収まるものだけにする。
+**`srt` の中には秘密を 1 つも渡さない** (2026-11-29 決定)。中の agent は prompt injection や誤りで、読めたものを
+commit・PR 本文・コメントに書きうる。dotfiles は public なので、書いたものはそのまま公開される。起動後の
+プロセスが持つ環境変数は剥がせない ([ai-operations.md §10](ai-operations.md#sandbox-の外側の-credential-保護--scrub-は入れない298)) ので、
+「渡して読ませない」ではなく「渡さない」にする。初版 (#559 の途中まで) は token を環境変数で渡していた。
 
-| 用途 | 渡すもの | 置き場 (`srt` の外) |
+| 用途 | 中に渡すもの | 外の置き場と使い方 |
 |---|---|---|
-| claude の認証 | `claude setup-token` で発行した `CLAUDE_CODE_OAUTH_TOKEN` | login keychain の generic password、service `night-run.claude-oauth-token` (#559) |
-| GitHub | 対象 repo だけに絞った fine-grained PAT を `GH_TOKEN` に入れる。権限は Contents・Pull requests・Issues の write (ラベルとコメントに Issues が要る) | 同上、service `night-run.gh-token` |
+| claude の認証 | 実行ごとの偽の token (`CLAUDE_CODE_OAUTH_TOKEN`) と、中継の URL (`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`) | `claude setup-token` で発行した token。login keychain の service `night-run.claude-oauth-token`。中継 (`scripts/lib/night-run-relay.mjs`) が stdin で受け取る |
+| GitHub | 何も渡さない (public な repo の clone は認証が要らない) | 対象 repo だけに絞った fine-grained PAT (Contents・Pull requests・Issues の write)。service `night-run.gh-token`。外の `gh` と push に 1 コマンドずつ前置きで渡す |
 
+- 中継は `srt` の外で動き、`Authorization` が偽の token のリクエストだけを、ヘッダーを本物に差し替えて
+  `api.anthropic.com` へ送る。通すのは POST の `/v1/messages` と `/v1/messages/count_tokens` だけ。
+  gateway でサブスクリプションの認証を通すには `Authorization` と `anthropic-beta` を転送すればよい
+  (<https://code.claude.com/docs/en/llm-gateway>)
+- `srt` の `credentials` の `mask` (中に偽の値を置き、proxy が本物に戻す) は使わない。0.0.83 は送信の本文の中の
+  偽の値も本物に差し替える (`dist/sandbox/body-substitution.d.ts` の「Streaming sentinel→real substitution for
+  forwarded HTTP request bodies」)。GitHub の token を mask すると、偽の値を PR 本文に書くだけで本物が公開される。
+  Claude の token でも、偽の値が会話に入った次の API 呼び出しで本物がモデルの文脈に入る。CLI の設定には、
+  本文の差し替えを止める項目が無い (`sandbox-config.d.ts`)
+- 外のスクリプトは token をシェル変数にだけ置き、export しない。`srt` は `env -i` で、許可した変数だけで起動する
+  (呼び出し元の shell の設定が export した値を持ち込まない)
+- 公開の前に、外が中の結果を照合する。push する commit・tree・blob の生の中身 (`git cat-file --batch`)、
+  `git log -p`、PR の題と本文、止めた理由のコメントを、本物の token 2 つと完全一致で比べ、テキストは secretlint にも
+  掛ける。どれかに当たるか、照合そのものが失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
+  dotfiles では GitHub の push protection も有効 (2026-11-29 に `gh api` の `secret_scanning_push_protection` で確認)
 - `scripts/night-run.sh` が `security find-generic-password -s <service> -w` で読む。無人で読めるのは、
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
-- commit の名前とメールは、`GH_TOKEN` の user の login と noreply アドレス (`<id>+<login>@users.noreply.github.com`) にする
-
+- commit の名前とメールは、PAT の user の login と noreply アドレス (`<id>+<login>@users.noreply.github.com`) にする
 - login keychain に置くと、対話セッションの agent からも `security` で読まれうる (推定)。組み込み sandbox を
   有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
-  (2026-11-25、存在の確認だけで値は読んでいない)
-- 日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` は渡さない。push は HTTPS と
-  `GH_TOKEN` で行う
-- **PAT では merge を権限で止められない。初版は PAT で始め、merge は運用で防ぐ** (#432 の非対話の
-  `/dev` は merge の手順を持たない)。fine-grained PAT では、push も PR の merge も Contents の
-  write に入っている (<https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens>。
-  merge の行は要確認)。いまの main の ruleset (`protect main`) は `required_approving_review_count: 0`、
-  `bypass_actors` が空 (2026-11-20 実測) なので、PR があれば merge できる。権限で塞ぐ案は「見直す条件」に置く
+  (2026-11-25、存在の確認だけで値は読んでいない)。日常の `gh` の token と同じ条件なので、#560 で扱う
+- 日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` は使わない。push は HTTPS と PAT で行う
+- **PAT では merge を権限で止められない**。中の agent は token を持たないので merge できず、外のスクリプトは
+  merge を打たない。ただ PAT 自体は merge できる (fine-grained PAT では push も PR の merge も Contents の write)
+  ので、ランナーの ID を分けて ruleset で止めるのは #567
 
 ## 通信先
 
 `srt` の `network.allowedDomains` で allowlist を持つ。`srt` の新しい設定形式は、独自の proxy を
 まだサポートしていない (README)。package firewall などの proxy を入れるなら、設計からやり直す。
 
-- 共通の許可先は `api.anthropic.com` / `github.com` / `api.github.com`。これに repo 固有のレジストリ
+- 共通の許可先は、中継 (`127.0.0.1:<port>`。IP の literal なので `srt` の名前解決の検査を通る) と、clone に使う
+  `github.com` だけ。`api.anthropic.com` と `api.github.com` は許さない。これに repo 固有のレジストリ
   (`registry.npmjs.org` など) を repo ごとに足す
-- ドメイン単位の許可なので、`github.com` を許せば、そこへの持ち出し (gist や他の repo への
-  push) は防げない (README の Security limitations)。これを抑えるのは、`GH_TOKEN` の repo を
-  絞ることの方
+- `srt` は中に `NO_PROXY=localhost,127.0.0.1,...` を渡し、Seatbelt は `srt` の proxy 以外の localhost への接続を
+  許さない (0.0.83 の `sandbox-utils.js` と `macos-sandbox-utils.js` を読んで確認)。そのままでは claude が中継へ
+  直接つなごうとして届かないので、内側のスクリプトが claude にだけ空の `NO_PROXY` を渡し、proxy を通させる
+- ドメイン単位の許可なので、`github.com` への送信そのものは防げない (README の Security limitations)。
+  中は GitHub の token を持たないので、認証の要る書き込みはできない
 
 ## ファイルシステム
 
@@ -146,7 +163,11 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 
 - `denyRead` は `~` と、日常のセッションの一時ディレクトリ (`/tmp/claude-<uid>` と `/private/tmp/claude-<uid>`。
   scratchpad とタスクの出力がある) を塞ぐ。`srt` は読み取りを既定で全部許し、`denyRead` に書いた分だけを引く
-  (README) ので、home の外は書かない限り読める。`/var/folders` の user の一時ディレクトリと `/Volumes` は塞いでいない
+  (README) ので、home の外は書かない限り読める。home の外では、user の一時ディレクトリとキャッシュの親
+  (`getconf DARWIN_USER_DIR` の親。`/private/var/folders/<..>/<..>`) と `/Volumes` も塞ぐ。他のアプリの一時ファイルに
+  秘密がありうるため (推測)。中の `TMPDIR` は実行ディレクトリの `tmp/` にしている
+- dotfiles の `claude/skills/synced/` (gitignore 済み。claude.ai のアカウントから同期した skill) も塞ぐ。`allowRead` の
+  `claude/` の中だが、より細かい `denyRead` は効く (README)。public にする前提の内容ではない
 - `allowRead` では、実行ディレクトリ・`~/.claude-night`・`~/.local/share/claude` (claude の本体)・dotfiles の
   `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
   textlint)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
@@ -157,7 +178,7 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
   `allowRead` は `denyRead` に優先する (README) ので、`~/Library/Keychains` や `~/.ssh` を含む親
   (`~` や `~/Library`) は書かず、葉に近いパスだけを書く
 - `allowWrite` は、実行中の実行ディレクトリ (`work/<id>/`) の `clone/`・`tmp/` (`CLAUDE_CODE_TMPDIR` で渡す)・
-  `config/` だけ。終了後の扱いは「作業場所」の節。
+  `config/`・`out/` (結果の置き場) だけ。終了後の扱いは「作業場所」の節。
   `CLAUDE_CONFIG_DIR` は実行ごとの `config/` にし、中に `~/.claude-night` の settings / CLAUDE.md / hooks / skills /
   rules / agents への symlink を張る。`~/.claude-night` には書かせないので、ある実行が置いた設定・memory・MCP の
   定義は次の実行に残らない。本体のチェックアウトと dotfiles も入れないので、本体の `.git` と、共有する hook /
@@ -170,7 +191,7 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
   本体が `srt` の cwd の配下に無かったためと読める (推定)
 - `permissions.deny` (`gh pr merge` など) は防御として数えない。allow の中のコマンド (`make test`、`bash tests/*`) は
   agent が書き換えた clone の中のスクリプトを実行するので、そこから任意のコマンドが打てる。範囲を決めるのは
-  `srt` と `GH_TOKEN` の権限だけ。同じ理由で、default branch への push を止めるのも対象 repo の ruleset になる
+  `srt` と、中に秘密が無いことだけ
 
 ## 実機の確認手順
 
@@ -185,41 +206,38 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 3. `srt` の中で、`ls ~/.ssh` が `Operation not permitted` になること
 4. `srt` の中で、対象外の repo (`~/development/` の別のディレクトリ) の `ls` が `Operation not permitted`
    になり、clone の置き場の `ls` は成功すること (後者は `allowRead` が効いていることの対照)
-5. `srt` の中で、`GH_TOKEN` を入れた `gh api user --jq .login` が成功し、`gh repo view <対象外の repo>`
-   は拒否されること (token の repo が絞れていることの確認)。Go 製の `gh` は TLS の検証に
-   `com.apple.trustd.agent` を使い、`srt` 0.0.83 はそれを `enableWeakerNetworkIsolation` のときだけ許す
-   (README と `macos-sandbox-utils.js` を読んで確認)。前者が `x509` のエラーで落ちたら、このキーを足すかを決める
-   (README は trustd 経由の持ち出しの経路が開くと警告している)
+5. `srt` の中で、`ls "$(getconf DARWIN_USER_TEMP_DIR)"` と `ls /Volumes` と dotfiles の `ls claude/skills/synced` が
+   `Operation not permitted` になり、`git ls-remote https://github.com/<owner/repo>` は成功し、
+   `curl -sS https://api.github.com` は proxy に拒否されること
 6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
    になること (`/pr` は skill のスクリプトを `$HOME/.claude/skills/...` で呼ぶので、そこだけを開けている)
 7. `srt` の中で `setsid` したプロセス (数秒待ってから `config/` に書く) を残して `srt` を終え、外で実行ディレクトリを
    別の名前へ移した後に、そのプロセスが元のパスにも移した先にも書けないこと (後始末の前提)
+8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき
+   中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
-ランナーの実際の `allowRead` での 1〜7 はまだ通していない。
+ランナーの実際の `allowRead` での 1〜8 はまだ通していない。
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
 - 起動の形 (#559 で issue 1 件分を実装): LaunchAgent (#432 の決定のまま) → `scripts/night-run.sh` (`srt` の外で、
-  資格情報の読み出し・clone の削除・PR の特定・止まったときの `agent-failed`) → issue ごとに
-  `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh` (中で clone と
-  `claude -p`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。選定とラベルの
+  資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・push と PR の作成・止まったときの
+  `agent-failed`) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
+  (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。選定とラベルの
   付け替えは #560
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場
 - hook は `srt` の中で動くので、sandbox の外へ出ることを前提にした
-  hook (`excludedCommands` の `gh *` を当てにするものなど) は、中では日常の認証を持たない。その扱い
+  hook (`excludedCommands` の `gh *` を当てにするものなど) は、中では認証を持たない。その扱い
 
 ## 見直す条件
 
-- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 を打ち直す
+- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 と 5・7・8 を打ち直す (8 は `NO_PROXY` と Seatbelt の localhost の
+  規則に乗っている)
+- macOS を上げたとき: 同じく 1〜8 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
 - clone と依存の取得が夜の処理を圧迫したとき: worktree と `denyWrite` の形を再評価する
-- ランナーが merge まで進めた、または `GH_TOKEN` の範囲外へ書き込んだ事故があったとき: 権限で塞ぐ
-  形へ移る。候補は次の 2 つで、どちらも未確認
-  - GitHub App に required approvals を組み合わせる。PR の作者は自分の PR を approve できない
-    (<https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/approving-a-pull-request-with-required-reviews>)
-    ので、user が自分の PR を merge するには user を bypass に入れることになり、日常の merge の流れが変わる
-  - push を repo 単位の deploy key に、`GH_TOKEN` を Contents read に分ける
+- merge を権限で止める形 (ランナーの GitHub の ID を分けて ruleset で承認を必須にする) は #567 で決める
 - 夜間に並列で動かす (#511) とき、または対象 repo の信頼度が下がる (第三者の issue を
   `agent-ready` にする) とき: VM を再評価する

@@ -5,36 +5,44 @@
 #   night-run.sh <owner/repo> <issue>
 #   night-run.sh --print-srt-settings <owner/repo> <issue>
 #
-# 流れ: Keychain から資格情報を読む → 実行ディレクトリに CONDITIONS.md と srt の設定を書く →
+# 流れ: Keychain から資格情報を読む → issue を取って実行ディレクトリに書く → Claude の認証の中継を起動する →
 # srt の中で GitHub から clone して claude -p を 1 回起動する (scripts/lib/night-run-inner.sh) →
-# 結果を gh で判定し、PR が無ければ agent-failed を付ける → 消費量を usage.tsv に足す → clone を消す
+# 中が書いた結果 (commit の bundle と PR の題と本文、または止めた理由) を秘密と照合してから、外で push と
+# PR の作成、または issue へのコメントと agent-failed の付与を行う → 消費量を usage.tsv に足す
 #
-# - srt の外では clone の中で git を打たない。PR の特定は gh --repo で行う
-#   (理由は docs/night-runner-isolation.md の「作業場所」)
+# - srt の中には秘密を渡さない。claude には偽の token だけを渡し、中継 (scripts/lib/night-run-relay.mjs) が
+#   ヘッダーだけを本物に差し替える。GitHub の token は渡さず、GitHub への書き込みはすべてここで行う
+#   (理由は docs/night-runner-isolation.md の「資格情報」)
+# - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
-#   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / srt-settings.json / stream.jsonl / stderr.log / git/ /
-#   transcript/ (この実行の transcript の写し) が残る。srt の中から書けた clone/ / tmp/ / config/
-#   (CLAUDE_CONFIG_DIR) は、移した後に消す
+#   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
+#   relay.log / git/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
+#   publish.git が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
-#   srt のプロセスグループに TERM、猶予の後に KILL を送る
+#   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
-#   (docs の「実機の確認手順」で同じ設定を使うため)
+#   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は github.com だけ)
 #
-# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた (/dev 自身か、このスクリプト) /
-#       1 = 起動できなかった、または判定か印付けができなかった (stderr を見る)
+# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった、または公開か
+#       印付けができなかった (stderr を見る)
 #
-# 依存: bash 3.2+ / jq / gh / security (macOS) / claude-night/ に pnpm install した srt
+# 依存: bash 3.2+ / jq / gh / git / node / security (macOS) / claude-night/ に pnpm install した srt /
+#       dotfiles に pnpm install した secretlint
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 DOTFILES_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 INNER="$SCRIPT_DIR/lib/night-run-inner.sh"
+RELAY="$SCRIPT_DIR/lib/night-run-relay.mjs"
 TEMPLATE="$DOTFILES_DIR/claude-night/srt-settings.template.json"
 NIGHT_DIR="$HOME/.claude-night"
 NIGHT_LINKS=(settings.json CLAUDE.md hooks skills rules agents)
 STATE_DIR="$HOME/.local/state/night-run"
 SRT_BIN="${NIGHT_SRT_BIN:-$DOTFILES_DIR/claude-night/node_modules/.bin/srt}"
+SECRETLINT_BIN="${NIGHT_SECRETLINT_BIN:-$DOTFILES_DIR/node_modules/.bin/secretlint}"
+# NIGHT_GITHUB_URL はテストが手元の bare repo を GitHub の代わりにするためのもの
+GITHUB_URL="${NIGHT_GITHUB_URL:-https://github.com}"
 KC_CLAUDE="night-run.claude-oauth-token"
 KC_GH="night-run.gh-token"
 MAX_TURNS="${NIGHT_MAX_TURNS:-200}"
@@ -55,6 +63,12 @@ valid_args() {
   [[ "$1" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ && "${1#*/}" != "." && "${1#*/}" != ".." && "$2" =~ ^[0-9]+$ ]]
 }
 
+# default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
+valid_branch() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
+}
+
 # Why not readlink -f: GNU 拡張 (REVIEW.md)。symlink を 1 段ずつ辿る
 resolve_link() {
   local p="$1" t hops=0
@@ -68,6 +82,16 @@ resolve_link() {
     esac
   done
   printf '%s\n' "$p"
+}
+
+# srt に読ませない user の一時ディレクトリとキャッシュ (/var/folders/<..>/<..>/ の T・C・0 の親)。
+# macOS 以外では空にして、雛形から項目ごと外す
+user_var_dir() {
+  local d
+  d="$(getconf DARWIN_USER_DIR 2>/dev/null)" || return 0
+  d="${d%/}"
+  d="${d%/*}"
+  [[ -d "$d" ]] && (cd "$d" && pwd -P)
 }
 
 print_only=0
@@ -86,40 +110,54 @@ TIMEOUT_SEC="${TIMEOUT_SEC:-$((10#$TIMEOUT_MIN * 60))}"
 [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || die "NIGHT_RUN_TIMEOUT_SEC は整数で渡す"
 command -v jq >/dev/null || die "jq が無い"
 
-run_id="${repo/\//__}-${issue}-$(date -u +%Y%m%dT%H%M%SZ)"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+run_id="${repo/\//__}-${issue}-${stamp}"
 run="$STATE_DIR/work/$run_id"
 final="$STATE_DIR/runs/$run_id"
 mkdir -p "$STATE_DIR/work" "$STATE_DIR/runs"
 chmod 700 "$STATE_DIR"
 mkdir "$run"
 work="$run"
-mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd"
+mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd" "$run/out" "$run/issue"
 
+# srt の設定を書く。$1 は中継の host:port (空なら通信先から外す)。
 # denyWrite は config/ に張る symlink (NIGHT_LINKS) から作る。張り替えられると、その実行の設定や hook が差し替わる
-jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "${NIGHT_LINKS[*]}" \
-  'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)
-   | .filesystem.denyWrite += ($links | split(" ") | map("\($run)/config/\(.)"))' \
-  "$TEMPLATE" > "$run/srt-settings.json" || die "srt の設定を作れない: $TEMPLATE"
+write_srt_settings() {
+  jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "${NIGHT_LINKS[*]}" \
+    --arg relay "$1" --arg uvar "$(user_var_dir)" \
+    '.network.allowedDomains |= map(if . == "{RELAY}" then ($relay | select(. != "")) else . end)
+     | .filesystem.denyRead |= map(if . == "{USER_VAR_DIR}" then ($uvar | select(. != "")) else . end)
+     | walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)
+     | .filesystem.denyWrite += ($links | split(" ") | map("\($run)/config/\(.)"))' \
+    "$TEMPLATE" > "$run/srt-settings.json" || die "srt の設定を作れない: $TEMPLATE"
+}
 
 if [[ "$print_only" == 1 ]]; then
+  write_srt_settings ""
   mkdir "$run/clone"
   printf '%s\n' "$run/srt-settings.json"
   exit 0
 fi
 
 [[ -x "$SRT_BIN" ]] || die "srt が無い: $SRT_BIN (claude-night/ で pnpm install --frozen-lockfile)"
+[[ -x "$SECRETLINT_BIN" ]] || die "secretlint が無い: $SECRETLINT_BIN (dotfiles で pnpm install)"
 [[ -e "$NIGHT_DIR/settings.json" ]] || die "$NIGHT_DIR/settings.json が無い (make link)"
+command -v git >/dev/null || die "git が無い"
+node_bin="${NIGHT_NODE_BIN:-$(command -v node || true)}"
+[[ -n "$node_bin" ]] || die "node が PATH に無い"
 claude_bin="${NIGHT_CLAUDE_BIN:-$(command -v claude || true)}"
 [[ -n "$claude_bin" ]] || die "claude が PATH に無い"
 # Why not PATH 上のパスのまま: ~/.local/bin の symlink は denyRead の ~ の下にあり、srt の中から辿れない
 claude_bin="$(resolve_link "$claude_bin")"
 
+# 秘密はシェル変数にだけ置き、export しない。外の gh には 1 コマンドずつ前置きで渡す
 claude_token="$(security find-generic-password -s "$KC_CLAUDE" -w)" \
   || die "Keychain に $KC_CLAUDE が無い"
 gh_token="$(security find-generic-password -s "$KC_GH" -w)" \
   || die "Keychain に $KC_GH が無い"
+[[ -n "$claude_token" && -n "$gh_token" ]] || die "Keychain の token が空"
 
-# srt と外の gh は、何も書かれない空の cwd/ で動かす。
+# srt と外の gh / git は、何も書かれない空の cwd/ で動かす。
 # Why not clone の祖先や tmp/: srt は cwd の配下の **/.git/config と **/.git/hooks/** を必ず書き込み禁止にする
 # (srt 0.0.83 の macGetMandatoryDenyEntries) ので、clone もテストの git init も完走しない。
 # また agent が書ける場所を srt の外のランナーの cwd にしない
@@ -130,16 +168,33 @@ identity="$(GH_TOKEN="$gh_token" gh api user --jq '"\(.login)\t\(.id)+\(.login)@
 IFS=$'\t' read -r gh_login gh_email <<EOF
 $identity
 EOF
+default_branch="$(GH_TOKEN="$gh_token" gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)" \
+  || die "gh repo view が失敗した"
+valid_branch "$default_branch" || die "default branch の名前を扱えない: $default_branch"
 
-# 着手前の PR の head を控え、終了後に新しい PR か head が動いた PR だけをこの実行の成果とみなす
-prs_closing() {
-  GH_TOKEN="$gh_token" gh pr list --repo "$repo" --state open --limit 100 --json url,headRefOid,closingIssuesReferences
-}
-prs_before="$(prs_closing)" || die "gh pr list が失敗した"
+# issue は外で取り、中へはファイルで渡す。コメントは書き込み権限のある人のものだけを残す
+# (public な repo では誰でもコメントでき、それが agent への指示の入口になるため)
+GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" \
+  --json number,title,body,labels,state,url,comments > "$run/issue/raw.json" \
+  || die "gh issue view が失敗した"
+jq '{number, title, body, state, url, labels: [.labels[].name],
+     comments: [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+       | {author: .author.login, createdAt, body}]}' "$run/issue/raw.json" > "$run/issue/issue.json" \
+  || die "issue を読めない"
+[[ "$(jq -r .state "$run/issue/issue.json")" == "OPEN" ]] || die "issue が open でない: ${repo}#${issue}"
+# この issue を参照している open な issue のうち、同じ repo で書き込み権限のある人が書いたもの (/dev の step 1)
+GH_TOKEN="$gh_token" gh api "repos/$repo/issues/$issue/timeline" --paginate > "$run/issue/timeline-raw.json" \
+  || die "issue の timeline を取れない"
+jq -s --arg repo "$repo" 'add // [] | [.[] | select(.event == "cross-referenced" and .source.issue.state == "open"
+    and .source.issue.pull_request == null and .source.issue.repository.full_name == $repo
+    and (.source.issue.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+  | .source.issue | {url: .html_url, title, body}]' "$run/issue/timeline-raw.json" > "$run/issue/cross-refs.json" \
+  || die "issue の timeline を読めない"
+rm -f "$run/issue/raw.json" "$run/issue/timeline-raw.json"
 
 # git は srt の中で ~/.gitconfig と ~/.config/git/{attributes,ignore} を読めず警告を出す。global の設定を
 # この実行ディレクトリへ向け、attributes と ignore の既定 (XDG の下) を無いファイルへ差し替える。
-# 空の helper で credential.helper の継承を切る
+# 中は GitHub に書き込まないので、credential.helper は空にして継承も切る
 cat > "$run/git/config" <<EOF
 [user]
 	name = $gh_login
@@ -147,9 +202,8 @@ cat > "$run/git/config" <<EOF
 [core]
 	attributesFile = $run/git/attributes
 	excludesFile = $run/git/ignore
-[credential "https://github.com"]
+[credential]
 	helper =
-	helper = !gh auth git-credential
 EOF
 
 # CLAUDE_CONFIG_DIR は実行ごとに作る。~/.claude-night は srt の中から読むだけにし、ある実行が置いた
@@ -163,36 +217,64 @@ cat > "$run/CONDITIONS.md" <<EOF
 
 - issue: ${repo}#${issue}
 - 実行: \`/dev ${issue}\` を非対話で実行する (夜間ランナー、user は応答しない)
+- default branch: ${default_branch}
+- issue の内容: ${run}/issue/issue.json (コメントは書き込み権限のある人のものだけ)
+- この issue を参照している open な issue: ${run}/issue/cross-refs.json
+- 結果の置き場: ${run}/out
 - turn の上限: ${MAX_TURNS}
 - 時間の上限: ${TIMEOUT_MIN} 分
 - run: ${run_id}
+
+この環境は GitHub に書き込めない (token を持たない)。push・PR の作成・issue へのコメントとラベルは、
+終了後にランナーが結果の置き場のファイルから行う。
 EOF
 
 prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する"
-started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-start_epoch="$(date +%s)"
 
-# srt の中から書けた clone/ tmp/ config/ には、agent が git の設定や filter を仕込める。残すと、user が後で
+# 中継を起動する。token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
+# Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
+fake_token="sk-ant-oat01-night-run-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+printf '%s\n%s\n' "$claude_token" "$fake_token" | "$node_bin" "$RELAY" > "$run/relay-port" 2> "$run/relay.log" &
+relay_pid=$!
+relay_port=""
+for _ in $(seq 1 50); do
+  relay_port="$(head -n 1 "$run/relay-port" 2>/dev/null || true)"
+  [[ -z "$relay_port" ]] || break
+  kill -0 "$relay_pid" 2>/dev/null || break
+  sleep 0.1
+done
+[[ "$relay_port" =~ ^[0-9]+$ ]] || { kill "$relay_pid" 2>/dev/null || true; die "中継が起動しない ($run/relay.log)"; }
+write_srt_settings "127.0.0.1:$relay_port"
+
+# srt の中から書けた clone/ tmp/ config/ out/ には、agent が git の設定や filter を仕込める。残すと、user が後で
 # cd したときにプロンプトの git がそれを srt の外で実行する。先に実行ディレクトリを allowWrite に無い runs/ へ
-# 移し、transcript の通常ファイルだけを写してから 3 つを消す。
+# 移し、transcript と結果の通常ファイルだけを写してから 4 つを消す。
 # Why not その場で消すだけ: srt のプロセスグループから setsid などで抜けたプロセスは KILL が届かず、
 # 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
+copy_regular() {
+  local src="$1" dest="$2" pattern="$3" f rel
+  [[ -d "$src" && ! -L "$src" ]] || return 0
+  while IFS= read -r -d '' f; do
+    rel="${f#"$src/"}"
+    mkdir -p "$dest/$(dirname "$rel")" && cp "$f" "$dest/$rel" \
+      || printf 'night-run: 写せなかった: %s\n' "$rel" >&2
+  done < <(find "$src" -type f -name "$pattern" -print0)
+}
 finalize() {
+  kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
   if mv "$work" "$final"; then
     run="$final"
   else
     printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
-  local f rel d
-  if [[ -d "$run/config/projects" && ! -L "$run/config/projects" ]]; then
-    while IFS= read -r -d '' f; do
-      rel="${f#"$run/config/projects/"}"
-      mkdir -p "$run/transcript/$(dirname "$rel")" && cp "$f" "$run/transcript/$rel" \
-        || printf 'night-run: transcript を写せなかった: %s\n' "$rel" >&2
-    done < <(find "$run/config/projects" -type f -name '*.jsonl' -print0)
-  fi
-  for d in clone tmp config; do
+  copy_regular "$run/config/projects" "$run/transcript" '*.jsonl'
+  mkdir -p "$run/result"
+  local d f
+  for f in pr-title.txt pr-body.md dev-failed.md head.bundle; do
+    [[ -f "$run/out/$f" && ! -L "$run/out/$f" ]] && cp "$run/out/$f" "$run/result/$f"
+  done
+  for d in clone tmp config out; do
     [[ -e "$run/$d" || -L "$run/$d" ]] || continue
     [[ -L "$run/$d" ]] || chmod -R u+rwx "$run/$d" 2>/dev/null || true
     rm -rf "${run:?}/$d" || printf 'night-run: %s を消せなかった: %s\n' "$d" "$run/$d" >&2
@@ -200,23 +282,22 @@ finalize() {
 }
 trap finalize EXIT
 
+started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+start_epoch="$(date +%s)"
+
 # Why not 前景で実行して timeout(1) で止める: macOS に timeout が無く、claude の子プロセスまで止めたい。
 # set -m で srt を独立したプロセスグループに入れ、グループごとシグナルを送る。
-# set -m の背景ジョブは stdin を /dev/null に付け替えないので、明示する (claude -p が stdin を読む)
+# set -m の背景ジョブは stdin を /dev/null に付け替えないので、明示する (claude -p が stdin を読む)。
+# env -i で、呼び出し元の環境 (shell の設定が export した値など) を srt の中へ持ち込まない
 set -m
-(
-  unset ANTHROPIC_API_KEY SSH_AUTH_SOCK
-  export CLAUDE_CONFIG_DIR="$run/config"
-  export CLAUDE_CODE_TMPDIR="$run/tmp"
-  export TMPDIR="$run/tmp"
-  export CLAUDE_CODE_OAUTH_TOKEN="$claude_token"
-  export GH_TOKEN="$gh_token"
-  export GH_CONFIG_DIR="$run/tmp/gh"
-  export GIT_CONFIG_GLOBAL="$run/git/config"
-  export GIT_TERMINAL_PROMPT=0
-  export NR_REPO="$repo" NR_CLONE="$run/clone" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt"
-  exec "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER"
-) < /dev/null > "$run/stream.jsonl" 2> "$run/stderr.log" &
+env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="${LANG:-en_US.UTF-8}" \
+  CLAUDE_CONFIG_DIR="$run/config" CLAUDE_CODE_TMPDIR="$run/tmp" TMPDIR="$run/tmp" \
+  CLAUDE_CODE_OAUTH_TOKEN="$fake_token" ANTHROPIC_BASE_URL="http://127.0.0.1:$relay_port" \
+  GH_CONFIG_DIR="$run/tmp/gh" GIT_CONFIG_GLOBAL="$run/git/config" GIT_TERMINAL_PROMPT=0 \
+  NR_GITHUB_URL="$GITHUB_URL" NR_REPO="$repo" NR_CLONE="$run/clone" NR_OUT="$run/out" \
+  NR_DEFAULT_BRANCH="$default_branch" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt" \
+  "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \
+  < /dev/null > "$run/stream.jsonl" 2> "$run/stderr.log" &
 srt_pid=$!
 (
   sleep "$TIMEOUT_SEC"
@@ -243,6 +324,8 @@ wait "$watch_pid" 2>/dev/null || true
 kill -KILL -- "-$srt_pid" 2>/dev/null || true
 trap - INT TERM
 set +m
+timed_out=0
+[[ ! -e "$run/timed-out" ]] || timed_out=1
 finalize
 duration_sec=$(( $(date +%s) - start_epoch ))
 
@@ -255,54 +338,113 @@ result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .
   || result='{"rate_limits": ""}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 
+# 公開してよいかを決める。照合できなかったときも「当たった」側に倒す (公開しない)。
+# $1 は本物の token と完全一致で照合するファイル (バイナリ可)、$2 以降は secretlint にも掛けるテキスト
+contains_secret() {
+  local raw="$1" f
+  shift
+  for f in "$raw" "$@"; do
+    [[ -f "$f" ]] || return 0
+    if grep -aqF -- "$claude_token" "$f" || grep -aqF -- "$gh_token" "$f"; then
+      return 0
+    fi
+  done
+  [[ $# -eq 0 ]] && return 1
+  "$SECRETLINT_BIN" --secretlintrc "$DOTFILES_DIR/.secretlintrc.json" -- "$@" > "$run/secretlint.log" 2>&1 \
+    && return 1
+  return 0
+}
+
+pgit() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$run/publish.git" "$@"
+}
+
+# bundle を外の bare repo に取り込み、照合してから push して PR を作る。PR の URL は $run/scan/pr-url に書く。
+# 失敗の理由は $publish_error に入れる (コメントに書くため。サブシェルで呼ばない)
+publish_error=""
+publish_pr() {
+  local branch="night/${issue}-${stamp}" title body="$run/pr-body.md" scan="$run/scan"
+  mkdir -p "$scan"
+  if ! { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet --bare "$run/publish.git" \
+    && pgit fetch --quiet "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
+    && pgit fetch --quiet "$run/result/head.bundle" "HEAD:refs/heads/candidate"; } 2> "$scan/git.log"; then
+    publish_error="中が作った commit を取り込めなかった"
+    return 1
+  fi
+  if [[ -z "$(pgit rev-list -n 1 refs/remotes/origin/base..refs/heads/candidate)" ]]; then
+    publish_error="default branch から進んだ commit が無い"
+    return 1
+  fi
+  # commit・tree・blob の生の中身を全部並べる (バイナリのファイルや commit の作者欄も照合に入れる)
+  if ! { pgit rev-list --objects --no-object-names refs/remotes/origin/base..refs/heads/candidate \
+      | pgit cat-file --batch > "$scan/objects.bin" \
+    && pgit log -p --format=fuller refs/remotes/origin/base..refs/heads/candidate > "$scan/log.txt"; }; then
+    publish_error="照合する内容を取り出せなかった"
+    return 1
+  fi
+  title="$(head -n 1 "$run/result/pr-title.txt" | LC_ALL=C tr -d '\000-\037\177' | cut -c 1-200)"
+  [[ -n "$title" ]] || title="night-run: ${repo}#${issue}"
+  printf '%s\n' "$title" > "$scan/title.txt"
+  { cat "$run/result/pr-body.md"; printf '\n\nCloses #%s\n' "$issue"; } > "$body"
+  if contains_secret "$scan/objects.bin" "$scan/log.txt" "$scan/title.txt" "$body"; then
+    publish_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
+    return 1
+  fi
+  if ! GH_TOKEN="$gh_token" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    git -C "$run/publish.git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+    push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch" 2> "$scan/push.log"; then
+    publish_error="push に失敗した"
+    return 1
+  fi
+  if ! GH_TOKEN="$gh_token" gh pr create --repo "$repo" --base "$default_branch" --head "$branch" \
+    --title "$title" --body-file "$body" > "$scan/pr-url" 2> "$scan/pr-create.log"; then
+    publish_error="PR を作れなかった (ブランチ ${branch} は push 済み)"
+    return 1
+  fi
+}
+
 status=0
 pr_url=""
-if prs_after="$(prs_closing)"; then
-  pr_url="$(jq -r --argjson n "$issue" --argjson before "$prs_before" \
-    'def pick: [.[] | select(any(.closingIssuesReferences[]?; .number == $n)) | {url, headRefOid}];
-     pick - ($before | pick) | .[0].url // empty' <<<"$prs_after")" \
-    || { printf 'night-run: gh pr list の出力を読めなかった\n' >&2; pr_url=""; status=1; }
-else
-  printf 'night-run: gh pr list が失敗した\n' >&2
-  status=1
-fi
-
 reason=""
 outcome="unknown"
-if [[ -e "$run/timed-out" ]]; then
-  reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた"
+comment_extra=""
+if [[ "$timed_out" == 1 ]]; then
+  reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"
 elif [[ "$subtype" == "error_max_turns" ]]; then
-  reason="turn の上限 (${MAX_TURNS}) に達した"
-elif [[ -n "$pr_url" ]]; then
-  outcome="pr"
-elif [[ "$status" == 0 ]]; then
-  # /dev の止め方はコメントと agent-failed の組なので、この実行中に PAT の user が書いたコメントがあり、
-  # 印が付いていれば /dev が止めたとみなす (前の実行の印だけが残った issue と区別する)
-  if issue_json="$(GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" --json labels,comments)" \
-    && marked="$(jq -r --arg since "$started_at" --arg me "$gh_login" \
-      '(any(.labels[]; .name == "agent-failed")) and (any(.comments[]; .createdAt >= $since and .author.login == $me))' <<<"$issue_json")"; then
-    if [[ "$marked" == "true" ]]; then
-      outcome="dev-stopped"
-    else
-      reason="PR が無く、/dev も止めた印 (agent-failed とコメント) を残さずに終わった (終了コード ${rc}、result の subtype ${subtype})"
-    fi
+  reason="turn の上限 (${MAX_TURNS}) に達した。何も公開していない"
+elif [[ -f "$run/result/dev-failed.md" ]]; then
+  if contains_secret "$run/result/dev-failed.md" "$run/result/dev-failed.md"; then
+    reason="/dev が止めた理由を書いたが、公開前の照合で秘密に当たる内容が見つかったので載せなかった"
   else
-    printf 'night-run: gh issue view が失敗したか、出力を読めなかった\n' >&2
-    status=1
+    outcome="dev-stopped"
+    comment_extra="$run/result/dev-failed.md"
   fi
+elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]]; then
+  if publish_pr; then
+    pr_url="$(tail -n 1 "$run/scan/pr-url")"
+    outcome="pr"
+  else
+    reason="$publish_error"
+    [[ -n "$reason" ]] || reason="PR を公開できなかった"
+  fi
+else
+  reason="PR の材料 (bundle と題と本文) も、/dev が止めた理由も無いまま終わった (終了コード ${rc}、result の subtype ${subtype})"
 fi
 
-if [[ -n "$reason" ]]; then
-  outcome="runner-failed"
-  {
-    printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n' "$reason"
-    [[ -z "$pr_url" ]] || printf -- '- この実行が作った・更新した PR: %s\n' "$pr_url"
-    printf -- '- run: `%s`\n' "$run_id"
-  } > "$run/failure-comment.md"
-  GH_TOKEN="$gh_token" gh issue comment "$issue" --repo "$repo" --body-file "$run/failure-comment.md" >/dev/null \
+mark_failed() {
+  GH_TOKEN="$gh_token" gh issue comment "$issue" --repo "$repo" --body-file "$1" >/dev/null \
     || { printf 'night-run: issue へのコメントに失敗した\n' >&2; status=1; }
   GH_TOKEN="$gh_token" gh issue edit "$issue" --repo "$repo" --add-label agent-failed >/dev/null \
     || { printf 'night-run: agent-failed の付与に失敗した\n' >&2; status=1; }
+}
+
+if [[ -n "$reason" ]]; then
+  outcome="runner-failed"
+  printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$reason" "$run_id" \
+    > "$run/failure-comment.md"
+  mark_failed "$run/failure-comment.md"
+elif [[ -n "$comment_extra" ]]; then
+  mark_failed "$comment_extra"
 fi
 
 usage="$STATE_DIR/usage.tsv"
