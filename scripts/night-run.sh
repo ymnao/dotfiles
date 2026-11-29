@@ -125,9 +125,9 @@ mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd" "$run/out" "$run/issue"
 write_srt_settings() {
   jq --arg run "$run" --arg dotfiles "$DOTFILES_DIR" --arg uid "$(id -u)" --arg links "${NIGHT_LINKS[*]}" \
     --arg relay "$1" --arg uvar "$(user_var_dir)" \
-    '.network.allowedDomains |= map(if . == "{RELAY}" then ($relay | select(. != "")) else . end)
-     | .filesystem.denyRead |= map(if . == "{USER_VAR_DIR}" then ($uvar | select(. != "")) else . end)
-     | walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid) else . end)
+    'walk(if type == "string" then gsub("\\{RUN\\}"; $run) | gsub("\\{DOTFILES\\}"; $dotfiles) | gsub("\\{UID\\}"; $uid)
+       | gsub("\\{RELAY\\}"; $relay) | gsub("\\{USER_VAR_DIR\\}"; $uvar) else . end)
+     | .network.allowedDomains -= [""] | .filesystem.denyRead -= [""]
      | .filesystem.denyWrite += ($links | split(" ") | map("\($run)/config/\(.)"))' \
     "$TEMPLATE" > "$run/srt-settings.json" || die "srt の設定を作れない: $TEMPLATE"
 }
@@ -251,15 +251,6 @@ write_srt_settings "127.0.0.1:$relay_port"
 # 移し、transcript と結果の通常ファイルだけを写してから 4 つを消す。
 # Why not その場で消すだけ: srt のプロセスグループから setsid などで抜けたプロセスは KILL が届かず、
 # 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
-copy_regular() {
-  local src="$1" dest="$2" pattern="$3" f rel
-  [[ -d "$src" && ! -L "$src" ]] || return 0
-  while IFS= read -r -d '' f; do
-    rel="${f#"$src/"}"
-    mkdir -p "$dest/$(dirname "$rel")" && cp "$f" "$dest/$rel" \
-      || printf 'night-run: 写せなかった: %s\n' "$rel" >&2
-  done < <(find "$src" -type f -name "$pattern" -print0)
-}
 finalize() {
   kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
@@ -268,9 +259,15 @@ finalize() {
   else
     printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
-  copy_regular "$run/config/projects" "$run/transcript" '*.jsonl'
+  local d f rel src="$run/config/projects"
+  if [[ -d "$src" && ! -L "$src" ]]; then
+    while IFS= read -r -d '' f; do
+      rel="${f#"$src/"}"
+      mkdir -p "$run/transcript/$(dirname "$rel")" && cp "$f" "$run/transcript/$rel" \
+        || printf 'night-run: transcript を写せなかった: %s\n' "$rel" >&2
+    done < <(find "$src" -type f -name '*.jsonl' -print0)
+  fi
   mkdir -p "$run/result"
-  local d f
   for f in pr-title.txt pr-body.md dev-failed.md head.bundle; do
     [[ -f "$run/out/$f" && ! -L "$run/out/$f" ]] && cp "$run/out/$f" "$run/result/$f"
   done
@@ -338,21 +335,17 @@ result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .
   || result='{"rate_limits": ""}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 
-# 公開してよいかを決める。照合できなかったときも「当たった」側に倒す (公開しない)。
-# $1 は本物の token と完全一致で照合するファイル (バイナリ可)、$2 以降は secretlint にも掛けるテキスト
+# 公開してよいかを決める。どのファイルも本物の token と完全一致で照合し、.bin 以外のテキストは secretlint にも
+# 掛ける。照合できなかったときも「当たった」側に倒す (公開しない)
 contains_secret() {
-  local raw="$1" f
-  shift
-  for f in "$raw" "$@"; do
+  local f texts=()
+  for f in "$@"; do
     [[ -f "$f" ]] || return 0
-    if grep -aqF -- "$claude_token" "$f" || grep -aqF -- "$gh_token" "$f"; then
-      return 0
-    fi
+    ! grep -aqF -e "$claude_token" -e "$gh_token" -- "$f" || return 0
+    [[ "$f" == *.bin ]] || texts+=("$f")
   done
-  [[ $# -eq 0 ]] && return 1
-  "$SECRETLINT_BIN" --secretlintrc "$DOTFILES_DIR/.secretlintrc.json" -- "$@" > "$run/secretlint.log" 2>&1 \
-    && return 1
-  return 0
+  ! "$SECRETLINT_BIN" --secretlintrc "$DOTFILES_DIR/.secretlintrc.json" -- ${texts[@]+"${texts[@]}"} \
+    > "$run/secretlint.log" 2>&1
 }
 
 pgit() {
@@ -365,7 +358,8 @@ publish_error=""
 publish_pr() {
   local branch="night/${issue}-${stamp}" title body="$run/pr-body.md" scan="$run/scan"
   mkdir -p "$scan"
-  if ! { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet --bare "$run/publish.git" \
+  mkdir -p "$run/publish.git"
+  if ! { pgit init --quiet --bare . \
     && pgit fetch --quiet "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
     && pgit fetch --quiet "$run/result/head.bundle" "HEAD:refs/heads/candidate"; } 2> "$scan/git.log"; then
     publish_error="中が作った commit を取り込めなかった"
@@ -390,8 +384,7 @@ publish_pr() {
     publish_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
     return 1
   fi
-  if ! GH_TOKEN="$gh_token" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
-    git -C "$run/publish.git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+  if ! GH_TOKEN="$gh_token" pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
     push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch" 2> "$scan/push.log"; then
     publish_error="push に失敗した"
     return 1
@@ -413,7 +406,7 @@ if [[ "$timed_out" == 1 ]]; then
 elif [[ "$subtype" == "error_max_turns" ]]; then
   reason="turn の上限 (${MAX_TURNS}) に達した。何も公開していない"
 elif [[ -f "$run/result/dev-failed.md" ]]; then
-  if contains_secret "$run/result/dev-failed.md" "$run/result/dev-failed.md"; then
+  if contains_secret "$run/result/dev-failed.md"; then
     reason="/dev が止めた理由を書いたが、公開前の照合で秘密に当たる内容が見つかったので載せなかった"
   else
     outcome="dev-stopped"
@@ -425,7 +418,6 @@ elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$ru
     outcome="pr"
   else
     reason="$publish_error"
-    [[ -n "$reason" ]] || reason="PR を公開できなかった"
   fi
 else
   reason="PR の材料 (bundle と題と本文) も、/dev が止めた理由も無いまま終わった (終了コード ${rc}、result の subtype ${subtype})"

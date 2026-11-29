@@ -16,6 +16,7 @@
 
 import http from 'node:http';
 import https from 'node:https';
+import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 
 const UPSTREAM = 'api.anthropic.com';
@@ -25,15 +26,8 @@ const HOP_BY_HOP = new Set([
   'transfer-encoding', 'upgrade', 'te', 'trailer', 'host',
 ]);
 
-function readStdin() {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { data += chunk; });
-    process.stdin.on('end', () => resolve(data));
-    process.stdin.on('error', reject);
-  });
-}
+// 1 回の claude -p で数百回呼ぶので、api.anthropic.com への TLS の接続を使い回す
+const upstreamAgent = new https.Agent({ keepAlive: true });
 
 function log(method, path, status) {
   process.stderr.write(`${new Date().toISOString()} ${method} ${path} ${status}\n`);
@@ -51,7 +45,7 @@ function deny(res, method, path, status) {
   res.end(`night-run-relay: ${status}\n`);
 }
 
-const [real, fake] = (await readStdin()).split('\n');
+const [real, fake] = readFileSync(0, 'utf8').split('\n');
 if (!real || !fake || real === fake) {
   process.stderr.write('night-run-relay: stdin に本物と偽の token を 1 行ずつ渡す\n');
   process.exit(1);
@@ -83,7 +77,7 @@ const server = http.createServer((req, res) => {
   headers.authorization = `Bearer ${real}`;
 
   const upstream = https.request(
-    { host: UPSTREAM, port: 443, method: 'POST', path: path + url.search, headers },
+    { host: UPSTREAM, port: 443, method: 'POST', path: path + url.search, headers, agent: upstreamAgent },
     (up) => {
       log(req.method, path, up.statusCode);
       const out = {};
@@ -95,9 +89,12 @@ const server = http.createServer((req, res) => {
     },
   );
   upstream.on('error', (err) => {
-    log(req.method, path, `upstream-error ${err.code ?? ''}`);
-    if (res.headersSent) res.destroy();
-    else deny(res, req.method, path, 502);
+    if (res.headersSent) {
+      log(req.method, path, `upstream-error ${err.code ?? ''}`);
+      res.destroy();
+    } else {
+      deny(res, req.method, path, 502);
+    }
   });
   req.on('aborted', () => upstream.destroy());
   req.pipe(upstream);

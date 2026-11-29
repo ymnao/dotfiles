@@ -25,7 +25,7 @@ while [ "$TMP_BASE" != "${TMP_BASE%/}" ]; do
   TMP_BASE="${TMP_BASE%/}"
 done
 WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
-cleanup() { [ -n "${WORKDIR:-}" ] && chmod -R u+rwx "$WORKDIR" 2>/dev/null; [ -n "${WORKDIR:-}" ] && rm -rf "$WORKDIR"; }
+cleanup() { [ -z "${WORKDIR:-}" ] || { chmod -R u+rwx "$WORKDIR" 2>/dev/null; rm -rf "$WORKDIR"; }; }
 trap cleanup EXIT
 
 STUB="$WORKDIR/stub"
@@ -123,8 +123,6 @@ EOF
 # repo を仕込み、外のファイルへの symlink と権限の無いディレクトリを置く
 cat > "$STUB/claude" <<'EOF'
 #!/usr/bin/env bash
-# night-run.sh は srt を env -i で起動するので、STUB_LOG などはケースごとのファイルから読む
-[ -n "${STUB_LOG:-}" ] || . "$(dirname "$0")/case.env"
 printf '%s\n' "$@" > "$STUB_LOG/claude-args"
 pwd -P > "$STUB_LOG/claude-cwd"
 printf '%s\n' "$$" > "$STUB_LOG/claude-pid"
@@ -151,7 +149,7 @@ material() {
   printf '## Summary\n%s\n' "${1:-本文}" > "$NR_OUT/pr-body.md"
 }
 case "${STUB_CLAUDE:-pr}" in
-  pr) commit "hello"; material ;;
+  pr | max_turns | hang) commit "hello"; material ;;
   pr-secret-file) commit "token=claude-tok"; material ;;
   pr-secret-message) commit "hello" "feat: gh-tok を足す"; material ;;
   pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
@@ -164,12 +162,10 @@ case "${STUB_CLAUDE:-pr}" in
 esac
 case "${STUB_CLAUDE:-pr}" in
   max_turns)
-    commit "hello"; material
     printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":5,"duration_ms":100,"total_cost_usd":0.5}\n'
     exit 1
     ;;
   hang)
-    commit "hello"; material
     printf '{"type":"assistant","partial'
     sleep 60 &
     printf '%s\n' "$!" > "$STUB_LOG/child-pid"
