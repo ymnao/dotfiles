@@ -16,8 +16,8 @@
 # - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
 #   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
-#   relay.log / git/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
-#   publish.git が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
+#   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
+#   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
@@ -155,7 +155,12 @@ claude_token="$(security find-generic-password -s "$KC_CLAUDE" -w)" \
   || die "Keychain に $KC_CLAUDE が無い"
 gh_token="$(security find-generic-password -s "$KC_GH" -w)" \
   || die "Keychain に $KC_GH が無い"
-[[ -n "$claude_token" && -n "$gh_token" ]] || die "Keychain の token が空"
+# Why not 値をそのまま使う: 前後に空白などが混じると、認証は通っても公開前の完全一致の照合だけが外れる
+valid_token() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]]
+}
+valid_token "$claude_token" && valid_token "$gh_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
 
 # srt と外の gh / git は、何も書かれない空の cwd/ で動かす。
 # Why not clone の祖先や tmp/: srt は cwd の配下の **/.git/config と **/.git/hooks/** を必ず書き込み禁止にする
@@ -245,22 +250,27 @@ finalize() {
   if mv "$work" "$final"; then
     run="$final"
   else
+    # 移せないと、中から書けるままの out/ から写すことになるので、何も公開しない
+    copy_failed=1
     printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
   local d f rel src="$run/config/projects"
   if [[ -d "$src" && ! -L "$src" ]]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$src/"}"
-      mkdir -p "$run/transcript/$(dirname "$rel")" && cp "$f" "$run/transcript/$rel" \
+      # Why not dirname "$rel": claude の project のディレクトリ名は - で始まり、オプションと読まれる
+      mkdir -p "$run/transcript/$(dirname -- "$rel")" && cp "$f" "$run/transcript/$rel" \
         || printf 'night-run: transcript を写せなかった: %s\n' "$rel" >&2
     done < <(find "$src" -type f -name '*.jsonl' -print0 2>/dev/null)
   fi
   mkdir -p "$run/result" || copy_failed=1
   for f in pr-title.txt pr-body.md dev-failed.md head.bundle; do
     [[ -e "$run/out/$f" || -L "$run/out/$f" ]] || continue
-    # Why not -f だけ: symlink と hard link は srt の外のファイルを指しうる
+    # Why not -f だけ: symlink と hard link は srt の外のファイルを指しうる。検査と cp の間に差し替えられても
+    # 辿らないよう cp -P で写し、写した側 (中からは書けない result/) も確かめる
     if [[ -d "$run/out" && ! -L "$run/out" && -f "$run/out/$f" && ! -L "$run/out/$f" \
-      && -n "$(find "$run/out/$f" -links 1 2>/dev/null)" ]] && cp "$run/out/$f" "$run/result/$f"; then
+      && -n "$(find "$run/out/$f" -links 1 2>/dev/null)" ]] && cp -P "$run/out/$f" "$run/result/$f" \
+      && [[ -f "$run/result/$f" && ! -L "$run/result/$f" ]]; then
       :
     else
       copy_failed=1
@@ -346,19 +356,26 @@ result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .
   || result='{"rate_limits": ""}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 # subtype は中の出力から来て理由のコメントに入るので、決まった形のものだけを使う
-case "$subtype" in
-  *[!a-z_]* | "") subtype="unknown" ;;
-esac
+valid_subtype() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[a-z_]{1,40}$ ]]
+}
+valid_subtype "$subtype" || subtype="unknown"
 
 # 公開してよいかを決める。どのファイルも本物の token と完全一致で照合し、.bin 以外のテキストは secretlint にも
 # 掛ける。照合できなかったとき (grep の exit 2 を含む) も「当たった」側に倒す (公開しない)。
-# Why not ロケールのまま: UTF-8 では、不正なバイトを含む行で固定文字列が一致しない (BSD grep 2.6.0 で実測)
+# Why not ロケールのまま: UTF-8 では、不正なバイトを含む行で固定文字列が一致しない (BSD grep 2.6.0 で実測)。
+# secretlint の無効化の指示文があるものも当たりにする。preset が同梱する filter-comments は、コメントの記法を
+# 問わずそこから先を照合しない。パターンをソースで分けて書くのは、このファイルを触る PR を自分で止めないため
 contains_secret() {
   local f texts=() hit
   for f in "$@"; do
     [[ -f "$f" ]] || return 0
     hit=0
     LC_ALL=C grep -aqF -e "$claude_token" -e "$gh_token" -- "$f" || hit=$?
+    [[ "$hit" == 1 ]] || return 0
+    hit=0
+    LC_ALL=C grep -aqE -e 'secretlint-(dis''able|en''able)' -- "$f" || hit=$?
     [[ "$hit" == 1 ]] || return 0
     [[ "$f" == *.bin ]] || texts+=("$f")
   done
@@ -378,7 +395,8 @@ publish_pr() {
   mkdir -p "$scan"
   mkdir -p "$run/publish.git"
   # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
-  # 手元の別の repo の履歴を取り込む。bundle であることと、default branch と履歴がつながることを先に確かめる
+  # 手元の別の repo の履歴を取り込む。取り込む前に bundle であることを、push の前に default branch と履歴が
+  # つながることを確かめる
   if ! { pgit init --quiet --bare . \
     && pgit fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
     && pgit bundle verify --quiet "$run/result/head.bundle" \
@@ -391,13 +409,23 @@ publish_pr() {
     publish_error="default branch から進んだ commit が無い"
     return 1
   fi
-  # commit・tree・blob の生の中身を全部並べる (バイナリのファイルや commit の作者欄も照合に入れる)
-  if ! { pgit rev-list --objects --no-object-names refs/remotes/origin/base..refs/heads/candidate \
-      | pgit cat-file --batch > "$scan/objects.bin" \
+  # commit・tree・blob の生の中身を全部並べる (バイナリのファイルや commit の作者欄も照合に入れる)。
+  # blob は 1 つずつのファイルにもして secretlint に掛ける。
+  # Why not log -p だけを secretlint に掛ける: 行頭の + のせいで、複数行の秘密 (private key) が当たらない
+  local type sha blobs=()
+  mkdir -p "$scan/blobs"
+  if ! { pgit rev-list --objects --no-object-names refs/remotes/origin/base..refs/heads/candidate > "$scan/objects.list" \
+    && pgit cat-file --batch < "$scan/objects.list" > "$scan/objects.bin" \
+    && pgit cat-file --batch-check='%(objecttype) %(objectname)' < "$scan/objects.list" > "$scan/objects.types" \
     && pgit log -p --format=fuller refs/remotes/origin/base..refs/heads/candidate > "$scan/log.txt"; }; then
     publish_error="照合する内容を取り出せなかった"
     return 1
   fi
+  while read -r type sha; do
+    [[ "$type" == blob ]] || continue
+    pgit cat-file blob "$sha" > "$scan/blobs/$sha.txt" || { publish_error="照合する内容を取り出せなかった"; return 1; }
+    blobs+=("$scan/blobs/$sha.txt")
+  done < "$scan/objects.types"
   title="$(head -n 1 "$run/result/pr-title.txt" | LC_ALL=C tr -d '\000-\037\177')"
   [[ -n "$title" ]] || title="night-run: ${repo}#${issue}"
   if ! { printf '%s\n' "$title" > "$scan/title.txt" \
@@ -407,7 +435,12 @@ publish_pr() {
   fi
   # gh に渡す題は、照合したファイルから読み直す
   title="$(cat "$scan/title.txt")"
-  if contains_secret "$scan/objects.bin" "$scan/log.txt" "$scan/title.txt" "$body"; then
+  # 長すぎる題は push の後の gh pr create で落ちるので、push の前に止める (上限はバイト数で見る)
+  if [[ "$(LC_ALL=C wc -c < "$scan/title.txt")" -gt 500 ]]; then
+    publish_error="PR の題が長すぎる"
+    return 1
+  fi
+  if contains_secret "$scan/objects.bin" "$scan/log.txt" "$scan/title.txt" "$body" ${blobs[@]+"${blobs[@]}"}; then
     publish_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
     return 1
   fi

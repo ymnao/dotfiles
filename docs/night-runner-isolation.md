@@ -125,9 +125,9 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   forwarded HTTP request bodies」)。GitHub の token を mask すると、偽の値を PR 本文に書くだけで本物が公開される。
   Claude の token でも、偽の値が会話に入った次の API 呼び出しで本物がモデルの文脈に入る。CLI の設定には、
   本文の差し替えを止める項目が無い (`sandbox-config.d.ts`)
-- bundle は、bundle であること (`git bundle verify`) と default branch と履歴がつながること (`git merge-base`) を
-  確かめてから取り込む。`git fetch` は bundle でないファイル (`gitdir: <path>` の 1 行) も repo として読み、手元の
-  別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)
+- bundle は、取り込む前に bundle であること (`git bundle verify`) を、push の前に default branch と履歴がつながること
+  (`git merge-base`) を確かめる。`git fetch` は bundle でないファイル (`gitdir: <path>` の 1 行) も repo として読み、
+  手元の別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)
 - 公開するのは、claude が終了コード 0 と `subtype: success` で終わった回だけ。上限・異常終了・結果を写せなかった回は
   何も公開しない
 - 公開するブランチは `night/<issue>-<UTC 時刻>`。AGENTS.md のブランチ名の型の例外で、ランナーが作ったと分かるようにする
@@ -139,7 +139,11 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
 - 公開の前に、外が中の結果を照合する。push する commit・tree・blob の生の中身 (`git cat-file --batch`)、
   `git log -p`、PR の題と本文、止めた理由のコメントを、本物の token 2 つと完全一致で比べ (バイト単位で比べるため
   `LC_ALL=C`。UTF-8 では不正なバイトを含む行で一致しない)、テキストは secretlint にも掛ける。secretlint は型で
-  見つかる他の秘密のためで、Claude の OAuth token の型 (`sk-ant-oat01-`) は 13.1.0 の preset に無い。どれかに当たるか、照合そのものが失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
+  見つかる他の秘密のためで、Claude の OAuth token の型 (`sk-ant-oat01-`) は 13.1.0 の preset に無い。commit の中身は
+  blob ごとの生のファイルにして掛ける (`git log -p` の形では行頭の `+` のせいで複数行の private key が当たらない。
+  2026-11-30 に使い捨ての鍵で確認)。secretlint の無効化の指示文 (`secretlint-` に `disable` などが続くもの) を含むものは
+  当たりにする (preset の filter-comments は記法を問わずそこから先を照合しない)。どれかに当たるか、照合そのものが
+  失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
   dotfiles では GitHub の push protection も有効 (2026-11-29 に `gh api` の `secret_scanning_push_protection` で確認)
 - `scripts/night-run.sh` が `security find-generic-password -s <service> -w` で読む。無人で読めるのは、
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)

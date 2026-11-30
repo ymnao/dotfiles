@@ -93,8 +93,11 @@ shift 3
 exec "$@"
 EOF
 
-# 中継のスタブ: stdin (本物と偽の token) を控え、ポートを 1 行出して止められるまで待つ
-cat > "$STUB/node" <<'EOF'
+# 中継のスタブ: stdin (本物と偽の token) を控え、ポートを 1 行出して止められるまで待つ。
+# Why not $STUB/node: $STUB は PATH の先頭なので、#!/usr/bin/env node の本物の secretlint までこれで動く
+RELAY_STUB="$WORKDIR/relay-stub/node"
+mkdir -p "$WORKDIR/relay-stub"
+cat > "$RELAY_STUB" <<'EOF'
 #!/usr/bin/env bash
 cat > "$STUB_LOG/relay-stdin"
 printf '%s\n' "$1" > "$STUB_LOG/relay-script"
@@ -126,12 +129,13 @@ cat > "$STUB/claude" <<'EOF'
 printf '%s\n' "$@" > "$STUB_LOG/claude-args"
 pwd -P > "$STUB_LOG/claude-cwd"
 printf '%s\n' "$$" > "$STUB_LOG/claude-pid"
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/p/sub" "$CLAUDE_CONFIG_DIR/.git" "$TMPDIR/.git" "$NR_OUT/sub"
-printf 'transcript\n' > "$CLAUDE_CONFIG_DIR/projects/p/s.jsonl"
-printf 'nested\n' > "$CLAUDE_CONFIG_DIR/projects/p/sub/t.jsonl"
-printf 'other\n' > "$CLAUDE_CONFIG_DIR/projects/p/note.txt"
+P="$CLAUDE_CONFIG_DIR/projects/-Users-p"
+mkdir -p "$P/sub" "$CLAUDE_CONFIG_DIR/.git" "$TMPDIR/.git" "$NR_OUT/sub"
+printf 'transcript\n' > "$P/s.jsonl"
+printf 'nested\n' > "$P/sub/t.jsonl"
+printf 'other\n' > "$P/note.txt"
 printf 'outside\n' > "$STUB_LOG/outside.jsonl"
-ln -s "$STUB_LOG/outside.jsonl" "$CLAUDE_CONFIG_DIR/projects/p/link.jsonl"
+ln -s "$STUB_LOG/outside.jsonl" "$P/link.jsonl"
 printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_DIR/.git/config"
 : > "$TMPDIR/.git/config"
 mkdir -p locked && : > locked/file && chmod 000 locked
@@ -155,6 +159,16 @@ case "${STUB_CLAUDE:-pr}" in
   pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
   pr-secretlint) commit "hello"; material "STUB-SECRET-PATTERN" ;;
   pr-secret-title) commit "hello"; material "本文" "feat: gh-tok を足す" ;;
+  # secretlint の無効化の指示文 (テストのソースにも連続した形では書かない)
+  pr-secretlint-directive) commit "hello"; material "<!-- secretlint-$(printf '%s' dis able) -->" ;;
+  pr-private-key)
+    # 複数行の秘密。git log -p の形では行頭の + のせいで secretlint に当たらない
+    # 乱数を PEM の枠で囲んだだけでは secretlint の PrivateKey は当たらないので、使い捨ての鍵を作る
+    ssh-keygen -q -t ed25519 -N '' -C throwaway -f "$TMPDIR/k" > /dev/null 2>&1
+    cp "$TMPDIR/k" key.pem
+    git add key.pem >&2 && git commit -q -m "feat: key" >&2
+    material
+    ;;
   pr-secret-binary)
     # git log -p は "Binary files differ" としか出さないので、生の object の照合だけが拾う
     printf 'a\000b claude-tok\n' > blob.bin
@@ -201,7 +215,7 @@ case "${STUB_CLAUDE:-pr}" in
   *) printf '{"type":"result","subtype":"success","is_error":false,"num_turns":12,"duration_ms":3456,"total_cost_usd":1.25}\n' ;;
 esac
 EOF
-chmod +x "$STUB"/*
+chmod +x "$STUB"/* "$RELAY_STUB"
 # ~/.local/bin/claude と同じく symlink で渡し、resolve_link が相対の link を 2 段辿ることを見る
 mkdir -p "$STUB/links"
 ln -s ../claude "$STUB/links/claude-real"
@@ -263,7 +277,7 @@ run_case() {
     for a in "$@"; do printf 'export %q\n' "$a"; done
   } > "$STUB/case.env"
   printf 'stdin-must-not-reach-claude\n' | env HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" \
-    NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/links/claude" NIGHT_NODE_BIN="$STUB/node" \
+    NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/links/claude" NIGHT_NODE_BIN="$RELAY_STUB" \
     NIGHT_SECRETLINT_BIN="$STUB/secretlint" NIGHT_GITHUB_URL="file://$REMOTE_BASE" NIGHT_MAX_TURNS=7 \
     ANTHROPIC_API_KEY=leak CALLER_SECRET=leak "$@" \
     bash "$TARGET" "${CASE_REPO:-ymnao/example}" 42 > "$C/out" 2> "$C/err" || rc=$?
@@ -395,17 +409,18 @@ check "pr: 実行中の work/ は残さない" absent "$WORK"
 for d in clone tmp config out; do
   check "pr: srt の中から書けた $d/ を消す (権限の無いディレクトリや .git を含んでも)" absent "$RUN/$d"
 done
-check "pr: transcript を写す" eq "$(cat "$RUN/transcript/p/s.jsonl")" transcript
-check "pr: 下の階層の transcript も写す" eq "$(cat "$RUN/transcript/p/sub/t.jsonl")" nested
-check "pr: jsonl 以外は写さない" absent "$RUN/transcript/p/note.txt"
-check "pr: transcript の symlink は辿らない" absent "$RUN/transcript/p/link.jsonl"
+check "pr: transcript を写す" eq "$(cat "$RUN/transcript/-Users-p/s.jsonl")" transcript
+check "pr: 下の階層の transcript も写す" eq "$(cat "$RUN/transcript/-Users-p/sub/t.jsonl")" nested
+check "pr: jsonl 以外は写さない" absent "$RUN/transcript/-Users-p/note.txt"
+check "pr: transcript の symlink は辿らない" absent "$RUN/transcript/-Users-p/link.jsonl"
 check "pr: 結果の写しを残す" test -f "$RUN/result/pr-title.txt"
 check "pr: config/ に仕込んだ git の filter を実行しない" absent "$C/log/pwned"
 check "pr: 中継を止める" not alive "$(cat "$C/log/relay-pid")"
 check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|gh-tok' "$RUN"
 
 # --- 3. 公開前の照合 ---
-for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary; do
+for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary \
+  pr-secretlint-directive; do
   run_case "$kind" STUB_CLAUDE="$kind"
   check "$kind: exit 2" eq "$RC" 2
   check "$kind: 何も公開しない" published_nothing
@@ -414,11 +429,21 @@ for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-sec
   check "$kind: コメントに token を書かない" not grep -qE 'claude-tok|gh-tok' "$C/log/comment.md"
   check "$kind: usage.tsv の outcome" eq "$(col 4)" runner-failed
 done
-# Why not grep -q: 見つけた時点で grep が終わり、locale が SIGPIPE で落ちて pipefail がパイプごと偽にする
-if locale -a 2>/dev/null | grep -x 'en_US.UTF-8' > /dev/null; then
-  run_case pr-secret-utf8 STUB_CLAUDE=pr-secret-utf8 LC_ALL=en_US.UTF-8
+# Why not grep -q: 見つけた時点で grep が終わり、locale が SIGPIPE で落ちて pipefail がパイプごと偽にする。
+# Linux では en_US.utf8 と綴る
+utf8_locale="$(locale -a 2>/dev/null | grep -i -x -E 'en_US\.utf-?8' | sed -n 1p || true)"
+if [ -n "$utf8_locale" ]; then
+  run_case pr-secret-utf8 STUB_CLAUDE=pr-secret-utf8 LC_ALL="$utf8_locale"
   check "pr-secret-utf8: UTF-8 のロケールでも不正なバイトの後の token を拾って exit 2" eq "$RC" 2
   check "pr-secret-utf8: 何も公開しない" published_nothing
+fi
+# 本物の secretlint があるときだけ (CI の test の job には node_modules が無い)
+if [ -x "$REPO_ROOT/node_modules/.bin/secretlint" ]; then
+  run_case real-secretlint-clean NIGHT_SECRETLINT_BIN="$REPO_ROOT/node_modules/.bin/secretlint"
+  check "real-secretlint-clean: 本物の secretlint で普通の PR は exit 0" eq "$RC" 0
+  run_case real-secretlint-key STUB_CLAUDE=pr-private-key NIGHT_SECRETLINT_BIN="$REPO_ROOT/node_modules/.bin/secretlint"
+  check "real-secretlint-key: commit に足した private key は本物の secretlint が拾って exit 2" eq "$RC" 2
+  check "real-secretlint-key: 何も公開しない" published_nothing
 fi
 run_case pr-gitfile STUB_CLAUDE=pr-gitfile
 check "pr-gitfile: bundle でない head.bundle は取り込まずに exit 2" eq "$RC" 2
@@ -495,14 +520,14 @@ check "timeout: result が無くても使用率を書く" eq "$(col 11)" "five_h
 for d in clone tmp config out; do
   check "timeout: $d/ を消す" absent "$RUN/$d"
 done
-check "timeout: transcript を写す" eq "$(cat "$RUN/transcript/p/s.jsonl")" transcript
+check "timeout: transcript を写す" eq "$(cat "$RUN/transcript/-Users-p/s.jsonl")" transcript
 
 C="$WORKDIR/case-signal"
 mkdir -p "$C/home/.claude-night" "$C/log"
 : > "$C/home/.claude-night/settings.json"
 printf 'export STUB_LOG=%q\nexport STUB_CLAUDE=hang\n' "$C/log" > "$STUB/case.env"
 HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/claude" \
-  NIGHT_NODE_BIN="$STUB/node" NIGHT_SECRETLINT_BIN="$STUB/secretlint" NIGHT_GITHUB_URL="file://$REMOTE_BASE" \
+  NIGHT_NODE_BIN="$RELAY_STUB" NIGHT_SECRETLINT_BIN="$STUB/secretlint" NIGHT_GITHUB_URL="file://$REMOTE_BASE" \
   STUB_CLAUDE=hang NIGHT_RUN_KILL_GRACE_SEC=1 bash "$TARGET" ymnao/example 42 < /dev/null > "$C/out" 2> "$C/err" &
 runner=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
