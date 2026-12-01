@@ -369,6 +369,7 @@ check "pr: CONDITIONS.md に issue の内容のパス" contains "$WORK/issue/iss
 check "pr: CONDITIONS.md に結果の置き場" contains "結果の置き場: $WORK/out" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に非対話がある" contains "非対話" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に Bash は cd と git -C を付けずに打つとある" contains "\`cd\`・\`git -C\` を付けず" "$RUN/CONDITIONS.md"
+check "pr: CONDITIONS.md に skill のコマンドは HOME のパスのまま打つとある" contains '`"$HOME/..."` のパスを含めて書かれた形のまま' "$RUN/CONDITIONS.md"
 check "pr: srt の中で改ざん検知を SKIP させるパスは無い" test ! -e "$WORK/no-home"
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
   eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"

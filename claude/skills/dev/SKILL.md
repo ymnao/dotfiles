@@ -413,8 +413,9 @@ step 2・2a・7・8 は行わない。step 6 の `## 追跡先` の open 合計�
 **止める箇所**: 次のものと、上の「そのほかの箇所」。上限は延長しない。
 
 - step 3 の commit の後、step 4 に入る前: step 5a の実機確認が要る、または tier=high。
-  tier は `CONDITIONS.md` の default branch で `/pr` step 4 の `classify-risk.sh` を
-  直接打って見る (`/pr` skill はまだ起動しない)。script が失敗したら止める。
+  tier は `/pr` step 4 の `classify-risk.sh` を、`CONDITIONS.md` の default branch を入れた
+  `bash "$HOME/.claude/skills/pr/scripts/classify-risk.sh" <default branch>` の形のまま直接打って見る
+  (`/pr` skill はまだ起動しない。夜間の許可の一覧はこの形だけを通す)。script が失敗したら止める。
   どちらもレビューの結果を待たずに分かるので、レビューを回す前に止める
 - step 4 で上限に達して Tier1 が残った、または 4-0 の撤退を出す場面になった
 - step 5b で昇格候補が出た
