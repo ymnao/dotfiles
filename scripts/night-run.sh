@@ -232,6 +232,9 @@ cat > "$run/CONDITIONS.md" <<EOF
 
 この環境は GitHub に書き込めない (token を持たない)。push・PR の作成・issue へのコメントとラベルは、
 終了後にランナーが結果の置き場のファイルから行う。
+
+Bash の cwd は clone。\`cd\`・\`git -C\` を付けず、パイプや \`;\` \`&&\` でつながずに 1 コマンドずつ打つ。
+許可の一覧は先頭一致で照合され、外れたものは確認なしで拒否される。
 EOF
 
 prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する"
@@ -306,12 +309,15 @@ start_epoch="$(date +%s)"
 # Why not 前景で実行して timeout(1) で止める: macOS に timeout が無く、claude の子プロセスまで止めたい。
 # set -m で srt を独立したプロセスグループに入れ、グループごとシグナルを送る。
 # set -m の背景ジョブは stdin を /dev/null に付け替えないので、明示する (claude -p が stdin を読む)。
-# env -i で、呼び出し元の環境 (shell の設定が export した値など) を srt の中へ持ち込まない
+# env -i で、呼び出し元の環境 (shell の設定が export した値など) を srt の中へ持ち込まない。
+# INTEGRITY_HOME は無いパスにして、make gate の改ざん検知を SKIP させる。検知は ~/.claude が
+# 今のチェックアウトを指すかを見るので clone では必ず NG になり、srt の中からは ~/.claude の中身も読めない
 set -m
 env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="${LANG:-en_US.UTF-8}" \
   CLAUDE_CONFIG_DIR="$run/config" CLAUDE_CODE_TMPDIR="$run/tmp" TMPDIR="$run/tmp" \
   CLAUDE_CODE_OAUTH_TOKEN="$fake_token" ANTHROPIC_BASE_URL="http://127.0.0.1:$relay_port" \
   GH_CONFIG_DIR="$run/tmp/gh" GIT_CONFIG_GLOBAL="$run/git/config" GIT_TERMINAL_PROMPT=0 \
+  INTEGRITY_HOME="$run/no-home" \
   NR_GITHUB_URL="$GITHUB_URL" NR_REPO="$repo" NR_CLONE="$run/clone" NR_OUT="$run/out" \
   NR_DEFAULT_BRANCH="$default_branch" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt" \
   "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \

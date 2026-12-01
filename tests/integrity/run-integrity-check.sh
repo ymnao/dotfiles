@@ -20,8 +20,9 @@ set -uo pipefail
 # 検知時: exit 1 で失敗し、期待と実際を列挙する。自動修復はしない
 # (改ざんかもしれないものを黙って直すのは危険。make link の再実行は人間が判断)。
 #
-# 環境変数 (テスト用):
-#   INTEGRITY_HOME     — $HOME の代わりに検査するルート
+# 環境変数 (テスト用。INTEGRITY_HOME だけは夜間ランナーも使う):
+#   INTEGRITY_HOME     — $HOME の代わりに検査するルート。scripts/night-run.sh は無いパスを渡して
+#                        SKIP させる (clone は live の symlink の指す先ではないため)
 #   INTEGRITY_DOTFILES — dotfiles リポジトリルートの上書き (リンク先の期待値と中身の検査の両方)
 #   CODEX_HOME         — codex 自身と同じく ~/.codex の位置を差し替える (既定は $H/.codex)。
 #                        selftest が fixture を .codex という名前で作らずに済むよう読む。

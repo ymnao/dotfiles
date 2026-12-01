@@ -83,7 +83,7 @@ pwd -P > "$STUB_LOG/srt-cwd"
 cat > "$STUB_LOG/srt-stdin"
 env > "$STUB_LOG/srt-env-all"
 for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL GH_TOKEN GIT_CONFIG_GLOBAL \
-  GIT_TERMINAL_PROMPT TMPDIR ANTHROPIC_API_KEY NR_OUT NR_DEFAULT_BRANCH; do
+  GIT_TERMINAL_PROMPT TMPDIR ANTHROPIC_API_KEY NR_OUT NR_DEFAULT_BRANCH INTEGRITY_HOME; do
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
 for name in settings.json CLAUDE.md hooks skills rules agents; do
@@ -352,7 +352,8 @@ check "pr: 中継には本物の token を stdin で渡す" eq "$(sed -n 1p "$C/
 check "pr: 中継の 2 行目は中に渡した偽の token" eq "$(sed -n 2p "$C/log/relay-stdin")" "$fake"
 check "pr: 中継は scripts/lib/night-run-relay.mjs" eq "$(cat "$C/log/relay-script")" "$REPO_ROOT/scripts/lib/night-run-relay.mjs"
 for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY= "CLAUDE_CONFIG_DIR=$WORK/config" \
-  GIT_TERMINAL_PROMPT=0 "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "NR_OUT=$WORK/out" NR_DEFAULT_BRANCH=main; do
+  GIT_TERMINAL_PROMPT=0 "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "NR_OUT=$WORK/out" NR_DEFAULT_BRANCH=main \
+  "INTEGRITY_HOME=$WORK/no-home"; do
   check "pr: srt の環境に ${line%%=*}=${line#*=}" has_line "$line" "$C/log/srt-env"
 done
 check "pr: 呼び出し元の環境を srt に持ち込まない" not grep -q '^CALLER_SECRET=' "$C/log/srt-env-all"
@@ -367,6 +368,8 @@ check "pr: CONDITIONS.md に default branch" contains "default branch: main" "$R
 check "pr: CONDITIONS.md に issue の内容のパス" contains "$WORK/issue/issue.json" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に結果の置き場" contains "結果の置き場: $WORK/out" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に非対話がある" contains "非対話" "$RUN/CONDITIONS.md"
+check "pr: CONDITIONS.md に Bash は cd と git -C を付けずに打つとある" contains "\`cd\`・\`git -C\` を付けず" "$RUN/CONDITIONS.md"
+check "pr: srt の中で改ざん検知を SKIP させるパスは無い" test ! -e "$WORK/no-home"
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
   eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"
 check "pr: claude に dontAsk を渡す" eq "$(arg_after --permission-mode "$C/log/claude-args")" dontAsk
