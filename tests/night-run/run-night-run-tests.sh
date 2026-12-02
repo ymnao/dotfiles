@@ -375,7 +375,7 @@ check "pr: CONDITIONS.md に変数を含むコマンドは許可に外れると�
 check "pr: claude に追加の設定を渡す" eq "$(arg_after --settings "$C/log/claude-args")" "$WORK/claude-settings.json"
 check "pr: 追加の設定は symlink の先の dotfiles の claude/ と agents/ の Read だけを許す" \
   eq "$(jq -c '.' "$RUN/claude-settings.json")" \
-  "$(jq -nc --arg d "$(cd "$REPO_ROOT" && pwd -P)" '{permissions: {allow: ["Read(/\($d)/claude/**)", "Read(/\($d)/agents/**)"]}}')"
+  "{\"permissions\":{\"allow\":[\"Read(/$(cd "$REPO_ROOT" && pwd -P)/claude/**)\",\"Read(/$(cd "$REPO_ROOT" && pwd -P)/agents/**)\"]}}"
 check "pr: srt の中で改ざん検知を SKIP させるパスは無い" test ! -e "$WORK/no-home"
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
   eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"

@@ -125,7 +125,6 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
   「Project allow rules and workspace trust」)。夜間に要るもの (`make gate` など) は `claude-night/settings.json` に置く
 - 書き換えも外れる。2 回目の試運転では、agent が skill のスクリプトを clone や `config/` のパスに書き換えて打ち、
   拒否された。`CONDITIONS.md` に「書かれた形のまま打つ」と書いている
-
 - skill の手順の `<scratchpad>` は、`claude -p` の system prompt に出ない (6 回目の agent の出力による)。agent が
   `work/<id>/scratch/` を自分で作って Write し、拒否された。`CONDITIONS.md` に scratchpad (Edit を許した `tmp/`) を書いている
 - 許可とは別に、agent は小さい変更で `/simplify` と `/pr` を自分の判断で省いた (5 回目)。`/dev` の非対話モードに
