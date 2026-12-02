@@ -410,6 +410,7 @@ check "pr: PR の head は push したブランチ" eq "$(arg_after --head "$C/l
 check "pr: PR の base は default branch" eq "$(arg_after --base "$C/log/pr-create-args")" main
 check "pr: PR の repo" eq "$(arg_after --repo "$C/log/pr-create-args")" ymnao/example
 check "pr: PR の題は中が書いたもの" eq "$(arg_after --title "$C/log/pr-create-args")" "feat: 変更する"
+check "pr: PR に agent-pr を付ける" eq "$(arg_after --label "$C/log/pr-create-args")" agent-pr
 check "pr: PR の本文は中が書いたもの" contains "## Summary" "$C/log/pr-body.md"
 check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$C/log/pr-body.md"
 check "pr: 公開前に secretlint に掛ける" contains "pr-body.md" "$C/log/secretlint.log"

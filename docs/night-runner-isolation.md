@@ -266,16 +266,21 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
-- 起動の形 (#559 で issue 1 件分を実装): LaunchAgent (#432 の決定のまま) → `scripts/night-run.sh` (`srt` の外で、
+- 起動の形 (#559 で issue 1 件分、#560 で 1 晩分を実装): LaunchAgent (#432 の決定のまま) → `scripts/night-batch.sh`
+  (時間帯の判定・ロック・残った `work/` と `agent-wip` の後始末・repo ごとの `.claude/night.conf` を default branch から
+  読む・選定・`agent-wip` の付け外し。対象 repo は `~/.config/night-run/repos` に `owner/repo` で書く。#432 の
+  「1 行 1 パス」から変えたのは、clone を GitHub から取るのでチェックアウトが要らず、conf を作業中のブランチの状態に
+  左右させないため) → issue ごとに `scripts/night-run.sh` (`srt` の外で、
   資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・push と PR の作成・止まったときの
   `agent-failed`) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
-  (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。選定とラベルの
-  付け替えは #560
+  (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
+  LaunchAgent の plist と配線は #560 の 2 本目の PR
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場
 - issue の本文と題の作者の権限。外はコメントだけを書き込み権限で絞り、本文はそのまま渡す。第三者の issue は
-  `agent-ready` が付いた後も作者が本文を編集できるので、選定 (#560) で作者の権限を見る
+  `agent-ready` が付いた後も作者が本文を編集できるので、選定で作者の権限を見る (#560 で `night-batch.sh` に実装。
+  加えて grill のブロックの指紋を `/grill-issue` のコメントと照合する)
 - `/private/tmp` の直下には、同じ user の他のディレクトリ (`cc-daemon-<uid>` など) があり、`denyRead` に入っていない。
   `/tmp` を丸ごと塞げるかは、中の道具が使う一時ファイルの置き場と合わせて決める
 - hook は `srt` の中で動くので、sandbox の外へ出ることを前提にした

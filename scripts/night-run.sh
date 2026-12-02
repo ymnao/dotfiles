@@ -15,7 +15,7 @@
 #   (理由は docs/night-runner-isolation.md の「資格情報」)
 # - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
-#   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
+#   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
 #   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
@@ -119,6 +119,8 @@ chmod 700 "$STATE_DIR"
 # 同じ秒に同じ issue を走らせると、前の回の runs/<id> の中へ入れ子で移し、前の結果を読み直すことになる
 [[ ! -e "$final" ]] || die "同じ run の id の結果が既にある: $final"
 mkdir "$run"
+# night-batch.sh の後始末は、この pid が生きている work/ を実行中として残す
+printf '%s\n' "$$" > "$run/runner.pid"
 work="$run"
 mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd" "$run/out" "$run/issue"
 
@@ -464,8 +466,10 @@ publish_pr() {
     publish_error="push に失敗した"
     return 1
   fi
+  # agent-pr は night-batch.sh が数える印。ラベルが無い repo では gh pr create ごと落ちるので、
+  # night-batch.sh が先に作っておく
   if ! GH_TOKEN="$gh_token" gh pr create --repo "$repo" --base "$default_branch" --head "$branch" \
-    --title "$title" --body-file "$body" > "$scan/pr-url" 2> "$scan/pr-create.log"; then
+    --title "$title" --body-file "$body" --label agent-pr > "$scan/pr-url" 2> "$scan/pr-create.log"; then
     publish_error="PR を作れなかった (ブランチ ${branch} は push 済み)"
     return 1
   fi

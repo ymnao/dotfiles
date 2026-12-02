@@ -83,9 +83,18 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
       (このまま書き戻すとその編集を消すか、作業中の入力を差し替える)
    4. `cat <scratchpad>/grill-issue-<N>-a.md <scratchpad>/grill-issue-<N>-b.md > <scratchpad>/grill-issue-<N>.md`
    5. `gh issue edit <N> --repo <owner/repo> --body-file <scratchpad>/grill-issue-<N>.md`
+   6. ブロックの指紋をコメントに残す。夜間ランナーは着手前に、書き込み権限のある人の最新のこのコメントと
+      本文のブロックを照合し、一致しなければ着手しない (grill の後の書き換えを拾わないため)。
+      `gh issue view <N> --repo <owner/repo> --json body --jq '(.body // "" | gsub("\r\n"; "\n")) as $b | if ([$b | scan("<!-- grill-issue:begin -->")] | length) == 1 and ([$b | scan("<!-- grill-issue:end -->")] | length) == 1 then [$b | scan("<!-- grill-issue:begin -->[\\s\\S]*<!-- grill-issue:end -->")] | .[0] // empty else empty end | [length, (reduce explode[] as $c (0; (. * 31 + $c) % 1000000007))] | tojson'`
+      を打ち、出た値 (`[文字数,ハッシュ]`) を `<!-- grill-issue:fingerprint <値> -->` の 1 行として
+      `<scratchpad>/grill-issue-<N>-fp.md` に Write し、
+      `gh issue comment <N> --repo <owner/repo> --body-file <scratchpad>/grill-issue-<N>-fp.md`。
+      何も出なければ (マーカーが 1 組でない) コメントせずに止めて報告する。式はランナー (dotfiles の
+      `scripts/lib/night-select.sh`) の `ns_block_fingerprint` と同じものにそろえる。
+      step 8.2 でコメントに退避したときは、本文にブロックが無いのでこの手順は飛ばす
 9. **ラベル**:
    1. `gh label list --repo <owner/repo> --limit 200 --json name --jq '.[].name'` で
-      既存を見て、下の 4 種のうち無いものだけを
+      既存を見て、下の 5 種のうち無いものだけを
       `gh label create <名前> --repo <owner/repo> --color <色> --description "<説明>"`
       で作る。既存のラベルは作り直さない (手で変えた色や説明を上書きしないため)
 
@@ -95,12 +104,13 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
       | `agent-ready` | `0e8a16` | 夜間ランナーが着手してよい |
       | `agent-wip` | `1d76db` | 夜間ランナーが着手中 |
       | `agent-failed` | `d73a4a` | 夜間ランナーが失敗した (理由はコメント) |
+      | `agent-pr` | `5319e7` | 夜間ランナーが作った PR |
    2. OK: `gh issue edit <N> --repo <owner/repo> --add-label agent-ready --remove-label need-grill,agent-failed`
    3. NG: `gh issue edit <N> --repo <owner/repo> --remove-label agent-ready,need-grill,agent-failed`。
       理由 (欠けた判定基準と、人間が決める必要のあること) を
       `<scratchpad>/grill-issue-<N>-reason.md` に Write し、
       `gh issue comment <N> --repo <owner/repo> --body-file <scratchpad>/grill-issue-<N>-reason.md`。
-      新しいラベルは足さない — 4 種はエージェント用の状態で、ラベルが無い状態が
+      新しいラベルは足さない — 5 種はエージェント用の状態で、ラベルが無い状態が
       「人間が実装する」を表す
 10. **事後確認**: 指紋コマンドが step 3 と同じ値を返すこと (元本文が保たれている)、
     状態コマンドが `1 / 1 / true` でラベルが期待どおりであることを確かめて報告する
@@ -120,8 +130,9 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
   - `` `<値>` ``: 標準出力の末尾の改行を落とした値が完全一致 (1 行に収まるもの)
 - **触ってよいファイル**: `text` fence の中に 1 行 1 パス。repo root からの相対パスで、
   glob は git の `:(glob)` pathspec の意味で書く (`**/` は 0 段以上のディレクトリに
-  一致する)。ランナー (#432) は `git ls-files -- ':(glob)<行>'` で展開して重なりを
-  判定する前提。箇条書きにしない (`*` が Markdown の強調に化けるため)
+  一致する)。ランナーはこの glob を、未 merge の agent-pr の PR が変えたファイルと照合して
+  重なりを判定する (`*` も `/` をまたぐ広めの近似。dotfiles の `scripts/lib/night-select.sh`)。
+  箇条書きにしない (`*` が Markdown の強調に化けるため)
 - **確認コマンド**: `sh` fence の中に 1 行 1 コマンド。repo root で実行する
 - **決定事項**: grill で決めた設計を箇条書きの文章で書く (ランナーはパースせず、
   実装する agent が読む)。元本文に既に書いてあることは繰り返さない。無ければ `- なし`
