@@ -30,6 +30,7 @@ skill / hook / テスト / CI は、この目的を安全に達成するため�
 - `.claude/rules/` は **symlink しない**（この repo でだけロードする project rules。全 repo 共通の `claude/rules/` から dotfiles 固有の項目を分けた置き場）
 - `claude/plugins/` は **symlink しない**（第三者 Claude Code プラグインの vendoring と自作 mod の置き場。`~/.claude/plugins/` は Claude Code 自身が管理するため配線せず、`claude/settings.json` の `extraKnownMarketplaces` に `~/` 始まりの path で宣言し、セッション起動時に local marketplace として登録させる。`claude plugin marketplace add` は path をそのマシンの絶対パスに書き換えるので使わない。手順は各プラグインの README）
 - `claude/statusline.sh` → `~/.claude/statusline.sh` にシンボリックリンク（Claude Code の statusline スクリプト）
+- `claude-night/settings.json` → `~/.claude-night/settings.json` にシンボリックリンク（macOS のみ。夜間ランナー `scripts/night-run.sh` が実行ごとの `CLAUDE_CONFIG_DIR` から symlink で参照する無人用の設定。`~/.claude-night/` の skills / hooks / agents / rules / CLAUDE.md は `~/.claude` と同じ実体を指す）。`claude-night/srt-settings.template.json` と `package.json` (srt の版の固定) は symlink しない。隔離の方式は [docs/night-runner-isolation.md](docs/night-runner-isolation.md)
 - `starship/starship.toml` → `~/.config/starship.toml` にシンボリックリンク（Starship プロンプト設定、fish から init される）
 - `pnpm/config.yaml` → `~/.config/pnpm/config.yaml` と、macOS では `~/Library/Preferences/pnpm/config.yaml` にもシンボリックリンク（公開直後の版を入れない等の供給網の設定。`npm/npmrc` は pnpm に効かないため別に置く。pnpm は `XDG_CONFIG_HOME` の有無で読む場所が切り替わり、fish だけがそれを export するので両方に張る）
 - `uv/uv.toml` → `~/.config/uv/uv.toml` にシンボリックリンク（同じく供給網の設定）

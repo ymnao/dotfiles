@@ -1,0 +1,8 @@
+{
+  "name": "claude-night",
+  "private": true,
+  "description": "Pinned sandbox-runtime for scripts/night-run.sh",
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83"
+  }
+}

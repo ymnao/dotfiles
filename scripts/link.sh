@@ -162,6 +162,17 @@ if [[ -d "$DOTFILES_DIR/claude" ]]; then
     fi
 fi
 
+# 夜間ランナー (scripts/night-run.sh) の CLAUDE_CONFIG_DIR。settings だけを無人用にし、
+# ほかは ~/.claude と同じ実体を指す。ランナーは Keychain と srt を使うので macOS だけに張る
+if [[ -f "$DOTFILES_DIR/claude-night/settings.json" && "$(uname -s)" == "Darwin" ]]; then
+    mkdir -p "$HOME/.claude-night"
+    link_file "$DOTFILES_DIR/claude-night/settings.json" "$HOME/.claude-night/settings.json"
+    link_file "$DOTFILES_DIR/agents/AGENTS.md" "$HOME/.claude-night/CLAUDE.md"
+    for name in skills hooks agents rules; do
+        link_file "$DOTFILES_DIR/claude/$name" "$HOME/.claude-night/$name"
+    done
+fi
+
 # Codex CLI configuration
 if [[ -d "$DOTFILES_DIR/codex" ]]; then
     # codex 自身と同じく CODEX_HOME があればそちらに張る。テストが fixture を .codex という

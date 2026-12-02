@@ -27,7 +27,7 @@ Default: run all 3 in the order above. If the user named one (`/codex-review sec
 
 ### 1. Detect
 
-Run `bash "$HOME/.claude/skills/codex-review/scripts/run-review.sh" <P>` **with the Bash tool's `timeout` set to `600000` (10 分)** and branch on the exit code。timeout を省くと Bash tool の既定 120s で呼び側が先に切り、watchdog が SKIP を返す機会ごと失われる (1 観点で 100s を超えた。2026-09-07 実測)。`CODEX_REVIEW_TIMEOUT` を上げるときも 600s を超えない — それ以上は呼び側が必ず先に切る。
+Run `bash ~/.claude/skills/codex-review/scripts/run-review.sh <P>` **with the Bash tool's `timeout` set to `600000` (10 分)** and branch on the exit code。timeout を省くと Bash tool の既定 120s で呼び側が先に切り、watchdog が SKIP を返す機会ごと失われる (1 観点で 100s を超えた。2026-09-07 実測)。`CODEX_REVIEW_TIMEOUT` を上げるときも 600s を超えない — それ以上は呼び側が必ず先に切る。
 
 - `0` (pass) → record perspective as PASS. Go to the next perspective.
 - `2` (findings) → stdout is validated JSON. Parse `findings` and go to step 2.

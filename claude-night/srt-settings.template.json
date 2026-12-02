@@ -1,0 +1,38 @@
+{
+  "filesystem": {
+    "denyRead": [
+      "~",
+      "/tmp/claude-{UID}",
+      "/private/tmp/claude-{UID}",
+      "{USER_VAR_DIR}",
+      "/Volumes",
+      "{DOTFILES}/claude/skills/synced"
+    ],
+    "allowRead": [
+      "{RUN}",
+      "{DOTFILES}/claude",
+      "{DOTFILES}/agents",
+      "{DOTFILES}/claude-night/settings.json",
+      "{DOTFILES}/node_modules",
+      "{DOTFILES}/scripts/lib",
+      "{DOTFILES}/codex/review-prompts",
+      "~/.claude-night",
+      "~/.claude/skills",
+      "~/.local/share/claude"
+    ],
+    "allowWrite": [
+      "{RUN}/clone",
+      "{RUN}/tmp",
+      "{RUN}/config",
+      "{RUN}/out"
+    ],
+    "denyWrite": []
+  },
+  "network": {
+    "allowedDomains": [
+      "{RELAY}",
+      "github.com"
+    ],
+    "deniedDomains": []
+  }
+}
