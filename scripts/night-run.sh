@@ -116,6 +116,8 @@ run="$STATE_DIR/work/$run_id"
 final="$STATE_DIR/runs/$run_id"
 mkdir -p "$STATE_DIR/work" "$STATE_DIR/runs"
 chmod 700 "$STATE_DIR"
+# 同じ秒に同じ issue を走らせると、前の回の runs/<id> の中へ入れ子で移し、前の結果を読み直すことになる
+[[ ! -e "$final" ]] || die "同じ run の id の結果が既にある: $final"
 mkdir "$run"
 work="$run"
 mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd" "$run/out" "$run/issue"
@@ -252,7 +254,7 @@ copy_failed=0
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
-  if mv "$work" "$final"; then
+  if [[ ! -e "$final" ]] && mv "$work" "$final"; then
     run="$final"
   else
     # 移せないと、中から書けるままの out/ から写すことになるので、何も公開しない
@@ -480,6 +482,8 @@ elif [[ "$subtype" == "error_max_turns" ]]; then
   reason="turn の上限 (${MAX_TURNS}) に達した。何も公開していない"
 elif [[ "$copy_failed" == 1 ]]; then
   reason="中が書いた結果に、写せないもの (通常のファイルでないものなど) があった。何も公開していない"
+elif [[ "$rc" != 0 || "$subtype" != success ]]; then
+  reason="claude が正常に終わらなかった (終了コード ${rc}、result の subtype ${subtype})。何も公開していない"
 elif [[ -f "$run/result/dev-failed.md" ]]; then
   if contains_secret "$run/result/dev-failed.md"; then
     reason="/dev が止めた理由を書いたが、公開前の照合で秘密に当たる内容が見つかったので載せなかった"
@@ -489,9 +493,6 @@ elif [[ -f "$run/result/dev-failed.md" ]]; then
   else
     reason="/dev が止めた理由をコメントにできなかった"
   fi
-elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]] \
-  && [[ "$rc" != 0 || "$subtype" != success ]]; then
-  reason="claude が正常に終わらなかった (終了コード ${rc}、result の subtype ${subtype})。何も公開していない"
 elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]]; then
   if publish_pr; then
     pr_url="$(tail -n 1 "$run/scan/pr-url")"

@@ -41,6 +41,12 @@ case "$*" in
 esac
 EOF
 
+# run の id の時刻を固定するときだけ STUB_DATE を返す
+cat > "$STUB/date" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_DATE:-}" ]; then printf '%s\n' "$STUB_DATE"; else exec /bin/date "$@"; fi
+EOF
+
 cat > "$STUB/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG/gh.log"
@@ -192,7 +198,7 @@ case "${STUB_CLAUDE:-pr}" in
   pr-error) commit "hello"; material ;;
   dev-failed-hardlink) ln "$STUB_LOG/outside.jsonl" "$NR_OUT/dev-failed.md" ;;
   pr-no-commit) material ;;
-  dev-failed) printf 'step 4 で止めた\n' > "$NR_OUT/dev-failed.md" ;;
+  dev-failed|dev-failed-error) printf 'step 4 で止めた\n' > "$NR_OUT/dev-failed.md" ;;
   dev-failed-secret) printf 'token は claude-tok\n' > "$NR_OUT/dev-failed.md" ;;
   dev-failed-link) ln -s "$STUB_LOG/outside.jsonl" "$NR_OUT/dev-failed.md" ;;
   nothing) ;;
@@ -202,7 +208,7 @@ case "${STUB_CLAUDE:-pr}" in
     printf '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":5,"duration_ms":100,"total_cost_usd":0.5}\n'
     exit 1
     ;;
-  pr-error)
+  pr-error|dev-failed-error)
     printf '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":3,"duration_ms":100,"total_cost_usd":0.1}\n'
     exit 1
     ;;
@@ -487,6 +493,15 @@ check "dev-failed: 止めた理由をコメントする" has_line "step 4 で止
 check "dev-failed: コメントに run の id を足す" contains "- run: \`ymnao__example-42-" "$C/log/comment.md"
 check "dev-failed: agent-failed を付ける" labeled
 check "dev-failed: usage.tsv の outcome" eq "$(col 4)" dev-stopped
+run_case dev-failed-error STUB_CLAUDE=dev-failed-error
+check "dev-failed-error: 異常終了した回は止めた理由を載せない" not contains "step 4 で止めた" "$C/log/comment.md"
+check "dev-failed-error: 正常に終わらなかったとコメントする" contains "正常に終わらなかった" "$C/log/comment.md"
+check "dev-failed-error: agent-failed を付ける" labeled
+mkdir -p "$WORKDIR/case-final-exists/home/.local/state/night-run/runs/ymnao__example-42-20990101T000000Z"
+run_case final-exists STUB_DATE=20990101T000000Z
+check "final-exists: 同じ id の結果があれば exit 1" eq "$RC" 1
+check "final-exists: srt を起動しない" absent "$C/log/srt-env"
+check "final-exists: 前の結果の中へ入れ子で移さない" absent "$RUN/ymnao__example-42-20990101T000000Z"
 run_case dev-failed-secret STUB_CLAUDE=dev-failed-secret
 check "dev-failed-secret: exit 2" eq "$RC" 2
 check "dev-failed-secret: 止めた理由を載せない" not grep -q claude-tok "$C/log/comment.md"
