@@ -237,6 +237,44 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   agent が書き換えた clone の中のスクリプトを実行するので、そこから任意のコマンドが打てる。範囲を決めるのは
   `srt` と、中に秘密が無いことだけ
 
+## LaunchAgent (#560)
+
+`make link` が `launchd/night-run.plist` を展開して `~/Library/LaunchAgents/local.dotfiles.night-run.plist` に
+コピーする (macOS のみ)。展開するのは dotfiles の場所・HOME・PATH で、PATH は `make link` を打ったシェルの PATH を
+順序のまま写したもの (絶対パスだけ、重複を除き、`/usr/bin:/bin:/usr/sbin:/sbin` が無ければ足す)。`jq` `gh` `git`
+`node` `claude` がその PATH で見つからなければ `make link` が stderr に出す。PATH は `srt` の中の agent にも渡る
+(`night-run.sh` の `env -i`)。`man launchd.plist` に `~` や `$HOME` を展開する記述が無いので絶対パスに展開する。
+brew services と同じく symlink ではなくコピーにして、repo のテンプレートの編集が `make link` を打つまで無人の実行に
+効かないようにする。
+
+- 毎日 1:00 に `scripts/night-batch.sh` を `caffeinate -i` で包んで起動する (走っている間はアイドルスリープしない。
+  蓋を閉じたときのスリープは止めない)。スリープ中に逃した回は起床時に 1 回だけ起動し、起動が時間帯 (既定 1〜6 時)
+  の外なら何もしない。時間帯は issue に着手する前と repo を移るときにしか見ないので、5 時台に起床すると、着手した
+  1 件は朝まで走りうる (上限は `NIGHT_ISSUE_TIMEOUT_MIN`)。毎晩 1:00 に起こすなら `pmset repeat` で起床を予約する
+  (`man pmset`。sudo が要り、予約できる繰り返しの起床は 1 つだけ。未実施)
+- `ProcessType` は指定していないので、launchd は CPU と I/O を軽く絞る (`man launchd.plist`)。試運転 (user のシェル)
+  には無かった制限で、1 件の所要時間への影響は測っていない
+- 起動するのは dotfiles の作業ツリーのその時点のファイルなので、夜にチェックアウトしているブランチの版が走る
+- 翌朝はまず `~/.local/state/night-run/launchd.log` を見る。launchd が `night-batch.sh` の stdout と stderr をここへ
+  書くので、判定の行 (`latest.log` と同じもの) に加えて、Keychain の読み出しなど `die` で止まった理由と `gh` のエラーの
+  詳細もここにしか残らない (ローテートしない)。`night-run.sh` の出力は `latest.log` にだけ入る
+  (時間帯の外とロック中の回は `latest.log` を張り替えない)
+- テンプレート・PATH・dotfiles の場所を変えたら `make link` を打ち直し、読み込み済みなら `bootout` してから
+  `bootstrap` し直す
+
+有効化は user が fish で行う。plist は `Disabled` のまま置くので、`make link` だけでは動かない。
+
+```fish
+launchctl enable gui/(id -u)/local.dotfiles.night-run
+launchctl bootstrap gui/(id -u) ~/Library/LaunchAgents/local.dotfiles.night-run.plist
+```
+
+昼に `launchctl kickstart gui/(id -u)/local.dotfiles.night-run` を打ち、`launchd.log` の末尾に「時間帯 (1〜6 時) の外
+なので何もしない」が出れば、launchd からの起動と、`jq` が PATH で見つかるところまでは通っている。Keychain と `gh` は
+時間帯の中でしか通らないので、`~/.config/night-run/repos` に `agent-ready` の issue が無い repo だけを書いた晩の
+`launchd.log` で確かめる。止めるときは `launchctl bootout gui/(id -u)/local.dotfiles.night-run` の後に
+`launchctl disable gui/(id -u)/local.dotfiles.night-run` する。
+
 ## 実機の確認手順
 
 user のシェルで、ランナーと同じ `srt` の設定を使って打つ。設定は
@@ -274,7 +312,7 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
   資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・push と PR の作成・止まったときの
   `agent-failed`) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
   (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
-  LaunchAgent の plist と配線は #560 の 2 本目の PR
+  LaunchAgent の plist と配線は「LaunchAgent (#560)」
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場

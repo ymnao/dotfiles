@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  夜間ランナーの LaunchAgent のテンプレート。空の文字列と ProgramArguments の末尾 (night-batch.sh) は scripts/lib/night-plist.sh が埋める。
+  Why not symlink: man launchd.plist に ~ や $HOME を展開する記述が無く、user 名入りのパスを repo に書くことになり、
+  symlink だと repo のこのファイルの編集が make link を待たずに無人の実行へ効く
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.dotfiles.night-run</string>
+	<key>Disabled</key>
+	<true/>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/caffeinate</string>
+		<string>-i</string>
+		<string>/bin/bash</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string></string>
+		<key>PATH</key>
+		<string></string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>1</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string></string>
+	<key>StandardErrorPath</key>
+	<string></string>
+</dict>
+</plist>
