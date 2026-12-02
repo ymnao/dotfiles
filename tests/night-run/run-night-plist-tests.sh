@@ -52,11 +52,11 @@ got="$(PATH="$b/three:rel:$b/one:$b/four:$b/three:$b/two:/sys2" NIGHT_PLIST_SYST
 check "path: 元の順のまま、相対と重複を除き、システムの PATH を足す" test "$got" = "$b/three:$b/one:$b/four:$b/two:/sys2:/sys1"
 check "path: 無いコマンドを stderr に出す" test "$(cat "$WORKDIR/path.err")" = "night-plist: claude が PATH に無い"
 
-# 展開と配置は plutil (macOS) で行う。Linux の CI では飛ばす
-if [ "$(uname -s)" = Darwin ] && ! command -v plutil >/dev/null; then
-  check "macOS なのに plutil が無い" false
+# 展開と配置は macOS の plutil で行う。Linux では飛ばす (Swift の toolchain の plutil は -insert / -replace を持たない)
+if [ "$(uname -s)" != Darwin ]; then
+  printf 'SKIP: 展開と配置 (macOS ではない)\n'
 elif ! command -v plutil >/dev/null; then
-  printf 'SKIP: 展開と配置 (plutil が無い)\n'
+  check "macOS なのに plutil が無い" false
 else
   get() { plutil -extract "$2" raw -o - "$1"; }
 

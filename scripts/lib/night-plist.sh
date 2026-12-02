@@ -50,7 +50,8 @@ night_plist_install() {
     rc=1
   elif [[ -f "$dest" && ! -L "$dest" ]] && cmp -s "$tmp" "$dest"; then
     rc=2
-  elif chmod 644 "$tmp" && mv -f "$tmp" "$dest"; then
+  # Why not mv -f だけ: dest がディレクトリへの symlink だと、その中へ移して成功を返す
+  elif chmod 644 "$tmp" && mv -fh "$tmp" "$dest"; then
     return 0
   else
     rc=1
