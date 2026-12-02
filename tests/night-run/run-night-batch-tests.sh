@@ -12,7 +12,7 @@ set -euo pipefail
 #   5. ラベル: 着手時に agent-wip、終了後に agent-wip と agent-ready を外す。agent-pr が無ければ作る。
 #      残った agent-wip は PR が無ければ付け替える
 #   6. 後始末: 死んだ回の work/ を runs/ へ移して clone などを消す。生きている回は残す
-#   7. night-run.sh が exit 1 なら、その issue に印を付けて夜を打ち切る
+#   7. night-run.sh が exit 1 なら agent-ready に戻し、exit 3 なら agent-failed を付けて、夜を打ち切る
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -59,6 +59,10 @@ check "glob: . は字どおり" not glob_match 'a.b' axb
 check "glob: [...] は 1 字" glob_match '[ab].txt' a.txt
 check "glob: 先頭の ] は字どおりのクラス" glob_match '[]ab].txt' ].txt
 check "glob: \\ の次の字は字どおり" glob_match 'a\*b' 'a*b'
+check "glob: 否定の直後の ] は字どおり" glob_match '[!]]x' ax
+check "glob: [:alpha:] の ] で閉じない" glob_match '[[:alpha:]]x' ax
+check "glob: 先頭の ./ を落とす" glob_match './docs/a.md' docs/a.md
+check "overlap: 先頭の ./ を落とす" ns_globs_overlap './pnpm-lock.yaml' 'pnpm-lock.yaml'
 check "glob: 字どおりのパス" glob_match 'Makefile' Makefile
 check "glob: 前方一致にしない" not glob_match 'Makefile' Makefile.local
 check "glob: ディレクトリは配下に当たる" glob_match 'scripts' scripts/a.sh
@@ -259,24 +263,49 @@ echo 02 > "$FIX/hour"
 HOUR="" run_batch STUB_RUN_HOUR=09
 check "window-recheck: 2 件目の前に時間帯を見直す" ran "5 "
 check "window-recheck: 理由をログに" contains "時間帯を過ぎた" "$LOGF"
+check "window-recheck: 時間帯を過ぎて終えるのは exit 0" eq "$RC" 0
 check "window-recheck: latest.log は nights/ の symlink" eq "$(readlink "$LOGF" | cut -d/ -f1)" nights
 
+new_case window-next-repo
+printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
+add_issue 5 OWNER 'docs/**'
+add_issue 6 OWNER 'src/**'
+echo 02 > "$FIX/hour"
+HOUR="" run_batch STUB_RUN_HOUR=09
+check "window-next-repo: 前の repo の後に時間帯を過ぎたら次の repo に着手しない" ran "5 "
+check "window-next-repo: 次の repo の gh を呼ばない" not gh_called "ymnao/second"
+
+# ps が起動時刻を返さない環境 (agent の sandbox など) では、起動時刻の照合を測れない
+LSTART="$(LC_ALL=C ps -o lstart= -p "$$" 2>/dev/null || true)"
 new_case lock-busy
 add_issue 5 OWNER 'docs/**'
 mkdir -p "$C/home/.local/state/night-run/lock"
-printf '%s\n%s\n' "$$" "$(ps -o lstart= -p "$$")" > "$C/home/.local/state/night-run/lock/pid"
+# 書く側と同じく前後の空白を付けたまま残す (読み手が両辺をそろえる)
+printf '%s\n %s \n' "$$" "$LSTART" > "$C/home/.local/state/night-run/lock/pid"
 run_batch
 check "lock-busy: exit 0" eq "$RC" 0
 check "lock-busy: gh を呼ばない" absent "$FIX/gh.log"
 check "lock-busy: 他の回のロックを消さない" eq "$(sed -n 1p "$C/home/.local/state/night-run/lock/pid")" "$$"
 
-new_case lock-reused
+new_case lock-unknown
 add_issue 5 OWNER 'docs/**'
 mkdir -p "$C/home/.local/state/night-run/lock"
-# 生きている pid が、ロックを書いた回とは別のプロセスへ使い回された形
-printf '%s\nThu Jan  1 00:00:00 1970\n' "$$" > "$C/home/.local/state/night-run/lock/pid"
+# 起動時刻を取れなかった回のロック (pid は生きている)
+printf '%s\n\n' "$$" > "$C/home/.local/state/night-run/lock/pid"
 run_batch
-check "lock-reused: 起動時刻が違えば取り直す" ran "5 "
+check "lock-unknown: 起動時刻が分からなければ取らない" absent "$FIX/gh.log"
+
+if [ -n "$LSTART" ]; then
+  new_case lock-reused
+  add_issue 5 OWNER 'docs/**'
+  mkdir -p "$C/home/.local/state/night-run/lock"
+  # 生きている pid が、ロックを書いた回とは別のプロセスへ使い回された形
+  printf '%s\nThu Jan  1 00:00:00 1970\n' "$$" > "$C/home/.local/state/night-run/lock/pid"
+  run_batch
+  check "lock-reused: 起動時刻が違えば取り直す" ran "5 "
+else
+  printf 'SKIP: lock-busy の起動時刻の照合と lock-reused (ps が起動時刻を返さない)\n'
+fi
 
 new_case lock-stale
 add_issue 5 OWNER 'docs/**'
@@ -462,6 +491,15 @@ check "run-fail: agent-ready に戻してから agent-wip を外す" \
 check "run-fail: agent-failed は付けない" not gh_called "--add-label agent-failed"
 check "run-fail: コメントしない" not gh_called "issue comment 5"
 check "run-fail: 次の repo へ進まない" not gh_called "ymnao/second"
+
+new_case run-mark-fail
+printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_RUN_RC=3
+check "run-mark-fail: exit 1" eq "$RC" 1
+check "run-mark-fail: agent-failed を付ける" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip"
+check "run-mark-fail: agent-ready に戻さない" not gh_called "--add-label agent-ready"
+check "run-mark-fail: 次の repo へ進まない" not gh_called "ymnao/second"
 
 new_case run-fail-pr
 add_issue 5 OWNER 'docs/**'

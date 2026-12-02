@@ -99,13 +99,23 @@ ns_allowed_files() {
   ' "$1"
 }
 
+# ns_glob_norm <glob>: 先頭の ./ を落とす (PR のファイル一覧のパスは ./ を付けない)
+ns_glob_norm() {
+  local g="$1"
+  while [[ "$g" == ./* ]]; do
+    g="${g#./}"
+  done
+  printf '%s' "$g"
+}
+
 # ns_glob_regex <glob>: git の :(glob) の glob を、広めに当たる ERE に変える。
 # * と **/ は / もまたぐ .*、? は .、[...] は 1 字の . にし、末尾にディレクトリの配下 (/...) も足す
 # (git の pathspec はディレクトリを書くと配下に当たる)。本来より多く当たる側にしかずれないので、
 # 重なりと判定して見送るだけで済む。
 # Why not git ls-files: 対象 repo のチェックアウトを持たない (night.conf も GitHub から読む)
 ns_glob_regex() {
-  local LC_ALL=C g="$1" out="" c rest i=0
+  local LC_ALL=C g out="" c d rest i=0 j
+  g="$(ns_glob_norm "$1")"
   # 末尾の / (ディレクトリの書き方) は、足す (/.*)? が受け持つ
   while [[ "$g" == ?*/ ]]; do
     g="${g%/}"
@@ -122,11 +132,23 @@ ns_glob_regex() {
         ;;
       '?') out+='.' ;;
       '[')
-        # 先頭の ] は字どおり (POSIX)。閉じが無ければ [ を字どおりに扱う
-        rest="${g:i+2}"
-        if [[ "$i" -lt $((${#g} - 1)) && "$rest" == *']'* ]]; then
-          rest="${rest%%]*}"
-          i=$((i + ${#rest} + 2))
+        # 否定の ! / ^ の直後と先頭の ] は字どおり、[:alpha:] などは中の ] で閉じない (POSIX)。
+        # 閉じが無ければ [ を字どおりに扱う
+        j=$((i + 1))
+        case "${g:j:1}" in '!' | '^') j=$((j + 1)) ;; esac
+        [[ "${g:j:1}" != ']' ]] || j=$((j + 1))
+        while [[ "$j" -lt "${#g}" && "${g:j:1}" != ']' ]]; do
+          d="${g:j+1:1}"
+          rest="${g:j+2}"
+          if [[ "${g:j:1}" == '[' && ( "$d" == : || "$d" == . || "$d" == = ) && "$rest" == *"$d]"* ]]; then
+            rest="${rest%%"$d]"*}"
+            j=$((j + ${#rest} + 4))
+          else
+            j=$((j + 1))
+          fi
+        done
+        if [[ "$j" -lt "${#g}" ]]; then
+          i="$j"
           out+='.'
         else
           out+='\['
@@ -167,6 +189,10 @@ ns_glob_first() {
 # 固定部分の一方が他方の前方一致なら重なりうるとする。ワイルドカードの後ろを見ないので、広めにしかずれない
 # (先頭がワイルドカードの glob は、どの glob とも重なる)
 ns_globs_overlap() {
-  local a="${1%%[*?[\\]*}" b="${2%%[*?[\\]*}"
+  local a b
+  a="$(ns_glob_norm "$1")"
+  b="$(ns_glob_norm "$2")"
+  a="${a%%[*?[\\]*}"
+  b="${b%%[*?[\\]*}"
   [[ -z "$a" || -z "$b" || "${a#"$b"}" != "$a" || "${b#"$a"}" != "$b" ]]
 }

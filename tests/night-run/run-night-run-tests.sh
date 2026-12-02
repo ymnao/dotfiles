@@ -14,7 +14,7 @@ set -euo pipefail
 #   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、何も公開せずに印を付ける
 #   4. /dev が止めた: 止めた理由をコメントして印を付ける (照合に当たれば理由を載せない)
 #   5. 材料が無い・turn と時間の上限・シグナル: 何も公開せずに印を付ける
-#   6. gh の失敗と起動前の不備: 起動前なら srt を起動せずに exit 1、PR の作成の失敗は印を付ける
+#   6. gh の失敗と起動前の不備: 起動前なら srt を起動せずに exit 1、PR の作成の失敗は印を付ける。走った後に印を付けられなければ exit 3
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -577,6 +577,8 @@ run_case pr-create-fail STUB_GH_FAIL="pr create"
 check "pr-create-fail: exit 2" eq "$RC" 2
 check "pr-create-fail: agent-failed を付ける" labeled
 check "pr-create-fail: push 済みのブランチをコメントに書く" contains "push 済み" "$C/log/comment.md"
+run_case mark-fail STUB_CLAUDE=dev-failed STUB_GH_FAIL="issue edit"
+check "mark-fail: 走った後に印を付けられなければ exit 3" eq "$RC" 3
 run_case issue-view-fail STUB_GH_FAIL="issue view"
 check "issue-view-fail: exit 1" eq "$RC" 1
 check "issue-view-fail: srt を起動しない" absent "$C/log/srt-env"

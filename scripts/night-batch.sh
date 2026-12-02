@@ -15,21 +15,25 @@
 #   枠を使わないように止める
 # - ログ: ~/.local/state/night-run/nights/<UTC 時刻>.log に 1 晩の判定と結果を書き、latest.log をその symlink にする
 # - ラベル: 着手時に agent-ready を agent-wip に替え、night-run.sh の後で agent-wip を外す。PR の agent-pr と
-#   止めたときの agent-failed は night-run.sh が付ける。agent-wip を外し損ねた issue は、閉じる先の agent-pr の
-#   open PR が無くなった晩に agent-failed へ付け替える
+#   止めたときの agent-failed は night-run.sh が付ける。night-run.sh が起動できなかった (exit 1) issue は
+#   agent-ready に戻し、印を付けられなかった (exit 3) issue にはこちらで agent-failed を付ける。どちらも夜を打ち切る。
+#   agent-wip を外し損ねた issue は、閉じる先の agent-pr の open PR が無くなった晩に agent-failed へ付け替える
+# - repo ごとの設定: 対象 repo の .claude/night.conf (書式は night-run/night.conf.example)
 #
 # 選定 (repo ごと、番号の小さい順):
-#   - agent-pr の open PR が NIGHT_MAX_OPEN_AGENT_PRS 以上なら、その repo はその晩何もしない
+#   - agent-pr の open PR が NIGHT_MAX_OPEN_AGENT_PRS 以上なら、その repo はその晩何もしない。変更ファイルが
+#     100 件以上の PR があるときも、重なりを判定できないので何もしない
 #   - agent-ready が付き、agent-wip と agent-failed が付いていない
-#   - 本文の作者が書き込み権限を持つ (第三者の issue は agent-ready の後も作者が本文を書き換えられる)
+#   - 本文の作者が書き込み権限を持つ (第三者の issue は agent-ready の後も作者が本文を書き換えられる)。
+#     持たない issue と、grill のブロックに触ってよいファイルが無い issue は agent-failed を付ける
 #   - 「触ってよいファイル」が、agent-pr の open PR の変更したファイルに当たらない
 #   - NIGHT_HOT_FILES に当たる issue は 1 晩 1 件まで
 #   - blocked-by に open な issue が無い
 #   - grill のブロックの指紋が、書き込み権限のある人の最新の指紋コメントと一致する。一致しなければ着手せず
 #     agent-failed を付ける
 #
-# exit: 0 = 1 晩を終えた (時間帯の外・ロック中を含む) / 1 = 起動できなかった、または night-run.sh が
-#       起動できずに夜を打ち切った
+# exit: 0 = 1 晩を終えた (時間帯の外・ロック中を含む) / 1 = 起動できなかった、または night-run.sh の
+#       exit 1 か 3 で夜を打ち切った
 #
 # 依存: bash 3.2+ / jq / gh / security (macOS) と、night-run.sh の依存
 
@@ -81,19 +85,23 @@ trap '[[ "$locked" == 0 ]] || rm -rf "$LOCK"; rm -rf "$tmp"' EXIT
 
 # ロック: mkdir で取り、pid とそのプロセスの起動時刻を残す。pid が死んでいるか、起動時刻が違う (再起動の後に
 # pid が別のプロセスへ使い回された) なら、前の回の残りとみなして取り直す。
-# pid が無いロックは書き込みの途中かもしれないので取らない (残ったら手で消す)
+# pid が無いロックと、生きた pid の起動時刻を照合できない (保存した値か今の値が空) ロックは取らない (残ったら手で消す)。
+# 起動時刻はロケールで書式が変わるので C にそろえ、書くときと比べるときの両方を read で前後の空白を落とす
 started_of() {
-  ps -o lstart= -p "$1" 2>/dev/null || true
+  local v=""
+  read -r v < <(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null) || true
+  printf '%s' "$v"
 }
 take_lock() {
-  local pid started
+  local pid started now
   if ! mkdir "$LOCK" 2>/dev/null; then
     pid=""
     started=""
-    { read -r pid && read -r started; } < "$LOCK/pid" 2>/dev/null || true
+    { read -r pid && read -r started; } 2>/dev/null < "$LOCK/pid" || true
     [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-    if kill -0 "$pid" 2>/dev/null && [[ "$(started_of "$pid")" == "$started" ]]; then
-      return 1
+    if kill -0 "$pid" 2>/dev/null; then
+      now="$(started_of "$pid")"
+      [[ -n "$now" && -n "$started" && "$now" != "$started" ]] || return 1
     fi
     rm -rf "$LOCK"
     mkdir "$LOCK" 2>/dev/null || return 1
@@ -256,7 +264,7 @@ pick_issue() {
   done < "$tmp/cands.jsonl"
 }
 
-# 返り値: 0 = この repo を終えた / 2 = night-run.sh が起動できなかったので夜を打ち切る
+# 返り値: 0 = この repo を終えた / 2 = night-run.sh の exit 1 か 3 で夜を打ち切る / 3 = 時間帯を過ぎたので夜を終える
 process_repo() {
   local repo="$1" n rc count stale processed=0
   if ! ghb api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/.claude/night.conf" \
@@ -308,16 +316,14 @@ process_repo() {
   done_list=""
   hot_used=0
   while [[ "$processed" -lt "$CONF_MAX_ISSUES" ]]; do
-    if [[ "$processed" -gt 0 ]]; then
-      # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、2 件目からは朝にかかりうる
-      if ! in_window; then
-        log "$repo: 時間帯を過ぎたので今夜は終える"
-        return 0
-      fi
-      if ! fetch_prs; then
-        log "$repo: agent-pr の PR を取れないので今夜は終える"
-        return 0
-      fi
+    # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、前の repo や前の周の後は朝にかかりうる
+    if ! in_window; then
+      log "$repo: 時間帯を過ぎたので今夜は終える"
+      return 3
+    fi
+    if [[ "$processed" -gt 0 ]] && ! fetch_prs; then
+      log "$repo: agent-pr の PR を取れないので今夜は終える"
+      return 0
     fi
     count="$(jq 'length' "$tmp/prs.json")" || count=""
     if [[ ! "$count" =~ ^[0-9]+$ ]]; then
@@ -348,7 +354,9 @@ process_repo() {
       return 0
     fi
     if ! ghb issue edit "$n" --repo "$repo" --remove-label agent-ready >/dev/null; then
-      log "$repo#$n: agent-ready を外せないので今夜は終える (agent-wip は次の晩に付け替える)"
+      log "$repo#$n: agent-ready を外せないので今夜は終える"
+      ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
+        || log "$repo#$n: agent-wip も外せなかった (次の晩に agent-failed へ付け替わる)"
       return 0
     fi
     log "$repo#$n: 着手する"
@@ -363,11 +371,19 @@ process_repo() {
           || log "$repo#$n: agent-wip を外せなかった"
         log "$repo#$n: night-run.sh exit $rc"
         ;;
+      3)
+        # 走った後に、コメントか agent-failed の付与が通らなかった。戻すと同じ issue をもう一度走らせるので
+        # agent-failed を付ける。GitHub への書き込みが通らない夜なので打ち切る
+        log "$repo#$n: night-run.sh exit 3 (走ったが印を付けられなかった)。今夜は打ち切る"
+        ghb issue edit "$n" --repo "$repo" --add-label agent-failed --remove-label agent-wip >/dev/null \
+          || log "$repo#$n: agent-failed を付けられなかった (agent-wip は次の晩に付け替える)"
+        return 2
+        ;;
       *)
-        # exit 1 は起動前の不備 (依存・Keychain・GitHub への接続) か、印を付けられなかった回。issue の問題では
+        # exit 1 は起動前の不備 (依存・Keychain・GitHub への接続) か、signal で止められた回。issue の問題では
         # ないので agent-ready に戻し、同じ不備で次の issue まで落とさないよう夜を打ち切る
-        # PR を作った後に落ちた回は、戻すと同じ issue をもう一度拾うので agent-wip を外すだけにする
-        log "$repo#$n: night-run.sh exit $rc (起動できなかったか、印を付けられなかった)。今夜は打ち切る"
+        # PR を作った後に止められた回は、戻すと同じ issue をもう一度拾うので agent-wip を外すだけにする
+        log "$repo#$n: night-run.sh exit $rc (起動できなかった)。今夜は打ち切る"
         rc=0
         if fetch_prs; then has_closing_pr "$n" || rc=$?; else rc=3; fi
         if [[ "$rc" == 0 ]]; then
@@ -397,12 +413,19 @@ while IFS= read -r repo || [[ -n "$repo" ]]; do
     log "owner/repo の形でない行を飛ばす: $repo"
     continue
   fi
-  rc=0
-  process_repo "$repo" || rc=$?
-  if [[ "$rc" == 2 ]]; then
-    status=1
+  if ! in_window; then
+    log "時間帯を過ぎたので ${repo} から先は今夜は回らない"
     break
   fi
+  rc=0
+  process_repo "$repo" || rc=$?
+  case "$rc" in
+    2)
+      status=1
+      break
+      ;;
+    3) break ;;
+  esac
 done < "$REPOS_FILE"
 log "今夜の処理を終えた"
 exit "$status"

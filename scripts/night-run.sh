@@ -23,8 +23,8 @@
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
 #   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は github.com だけ)
 #
-# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった、または公開か
-#       印付けができなかった (stderr を見る)
+# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった (stderr を見る) /
+#       3 = 走ったが、issue へのコメントか agent-failed の付与ができなかった
 #
 # 依存: bash 3.2+ / jq / gh / git / node / security (macOS) / claude-night/ に pnpm install した srt /
 #       dotfiles に pnpm install した secretlint
@@ -534,5 +534,5 @@ jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg 
   <<<"$result" >> "$usage"
 
 printf 'night-run: %s#%s → %s%s (run: %s)\n' "$repo" "$issue" "$outcome" "${pr_url:+ $pr_url}" "$run_id"
-[[ "$status" == 0 ]] || exit 1
+[[ "$status" == 0 ]] || exit 3
 [[ "$outcome" == "pr" ]] || exit 2
