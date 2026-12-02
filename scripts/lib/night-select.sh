@@ -45,7 +45,9 @@ ns_parse_conf() {
           printf 'night.conf %d 行目: NIGHT_HOT_FILES に使えない字がある (引用符は書かない)\n' "$n" >&2
           return 1
         fi
-        hot_files="$val"
+        # 空白だけの値は空にそろえる (読み手の read -a が空の配列になる)
+        val="${val#"${val%%[! ]*}"}"
+        hot_files="${val%"${val##*[! ]}"}"
         ;;
       *)
         printf 'night.conf %d 行目: 知らない KEY: %s\n' "$n" "$key" >&2
@@ -88,9 +90,10 @@ ns_comment_fingerprint() {
     | .body // "" | capture("<!-- grill-issue:fingerprint (?<f>\\[[0-9]+,[0-9]+\\]) -->") | .f] | last // empty' "$1"
 }
 
-# ns_allowed_files <block のファイル>: 「触ってよいファイル」の text fence の中身を 1 行ずつ出す
+# ns_allowed_files <block のファイル>: 「触ってよいファイル」の text fence の中身を 1 行ずつ出す。
+# Why not ロケールのまま: BSD awk は en_US.UTF-8 で日本語の見出しどうしの == を真にする (別の節を拾う)
 ns_allowed_files() {
-  awk '
+  LC_ALL=C awk '
     /^## / { sec = ($0 == "## 触ってよいファイル") ; infence = 0; next }
     sec && !infence && /^```text[[:blank:]]*$/ { infence = 1; next }
     sec && infence && /^```[[:blank:]]*$/ { sec = 0; infence = 0; next }
@@ -99,11 +102,16 @@ ns_allowed_files() {
 }
 
 # ns_glob_regex <glob>: git の :(glob) の glob を、広めに当たる ERE に変える。
-# * と **/ は / もまたぐ .*、? は .、[...] は 1 字の . にする。本来より多く当たる側にしかずれないので、
+# * と **/ は / もまたぐ .*、? は .、[...] は 1 字の . にし、末尾にディレクトリの配下 (/...) も足す
+# (git の pathspec はディレクトリを書くと配下に当たる)。本来より多く当たる側にしかずれないので、
 # 重なりと判定して見送るだけで済む。
 # Why not git ls-files: 対象 repo のチェックアウトを持たない (night.conf も GitHub から読む)
 ns_glob_regex() {
   local LC_ALL=C g="$1" out="" c rest i=0
+  # 末尾の / (ディレクトリの書き方) は、足す (/.*)? が受け持つ
+  while [[ "$g" == ?*/ ]]; do
+    g="${g%/}"
+  done
   while [[ "$i" -lt "${#g}" ]]; do
     c="${g:i:1}"
     case "$c" in
@@ -116,38 +124,50 @@ ns_glob_regex() {
         ;;
       '?') out+='.' ;;
       '[')
-        rest="${g:i+1}"
-        if [[ "$rest" == *']'* ]]; then
+        # 先頭の ] は字どおり (POSIX)。閉じが無ければ [ を字どおりに扱う
+        rest="${g:i+2}"
+        if [[ "$i" -lt $((${#g} - 1)) && "$rest" == *']'* ]]; then
           rest="${rest%%]*}"
-          i=$((i + ${#rest} + 1))
+          i=$((i + ${#rest} + 2))
           out+='.'
         else
           out+='\['
         fi
         ;;
-      . | ']' | '(' | ')' | '+' | '{' | '}' | '|' | '^' | '$' | '\') out+="\\$c" ;;
+      '\')
+        # 次の字を字どおりに扱う
+        i=$((i + 1))
+        c="${g:i:1}"
+        case "$c" in
+          [A-Za-z0-9/_-]) out+="$c" ;;
+          '') out+='\\' ;;
+          *) out+="\\$c" ;;
+        esac
+        ;;
+      . | ']' | '(' | ')' | '+' | '{' | '}' | '|' | '^' | '$') out+="\\$c" ;;
       *) out+="$c" ;;
     esac
     i=$((i + 1))
   done
-  printf '^%s$\n' "$out"
+  printf '^%s(/.*)?$\n' "$out"
 }
 
-# ns_glob_match <glob> <path>: glob がパスに当たるか (ns_glob_regex の近似で)
-ns_glob_match() {
-  local LC_ALL=C re
-  re="$(ns_glob_regex "$1")"
-  [[ "$2" =~ $re ]]
-}
-
-# ns_glob_first <glob> <パスの一覧のファイル>: glob に当たる最初のパスを出す。無ければ 1
+# ns_glob_first <glob> <パスの一覧のファイル>: glob に当たる最初のパスを出す。無ければ 1。
+# 照合できなかったとき (grep の exit 2) は当たった側に倒す
 ns_glob_first() {
-  local LC_ALL=C re
+  local re rc=0
   re="$(ns_glob_regex "$1")"
-  grep -E -m 1 -e "$re" -- "$2"
+  LC_ALL=C grep -E -m 1 -e "$re" -- "$2" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) return 1 ;;
+  esac
+  printf '(%s を照合できなかった)\n' "$1"
 }
 
-# ns_globs_overlap <glob> <glob>: 2 つの glob が同じファイルに当たりうるか。片方をパスとみなしてもう片方で照合する近似
+# ns_globs_overlap <glob> <glob>: 2 つの glob が同じファイルに当たりうるか。最初のワイルドカード (* ? [ \) より前の
+# 固定部分の一方が他方の前方一致なら重なりうるとする。ワイルドカードの後ろを見ないので、広めにしかずれない
 ns_globs_overlap() {
-  ns_glob_match "$1" "$2" || ns_glob_match "$2" "$1"
+  local a="${1%%[*?[\\]*}" b="${2%%[*?[\\]*}"
+  [[ -z "$a" || -z "$b" || "${a#"$b"}" != "$a" || "${b#"$a"}" != "$b" ]]
 }

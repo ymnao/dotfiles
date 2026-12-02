@@ -45,22 +45,40 @@ absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 contains() { grep -qF -- "$1" "$2" 2>/dev/null; }
 
 # --- 1. lib ---
-check "glob: **/ は 0 段にも当たる" ns_glob_match 'src/**/x.ts' src/x.ts
-check "glob: **/ は複数段にも当たる" ns_glob_match 'src/**/x.ts' src/a/b/x.ts
-check "glob: 末尾の ** は配下に当たる" ns_glob_match 'scripts/lib/**' scripts/lib/a/b.sh
-check "glob: 末尾の ** は兄弟に当たらない" not ns_glob_match 'scripts/lib/**' scripts/night-run.sh
-check "glob: * は / をまたぐ (広めの近似)" ns_glob_match '*.md' docs/a.md
-check "glob: . は字どおり" not ns_glob_match 'a.b' axb
-check "glob: [...] は 1 字" ns_glob_match '[ab].txt' a.txt
-check "glob: 字どおりのパス" ns_glob_match 'Makefile' Makefile
-check "glob: 前方一致にしない" not ns_glob_match 'Makefile' Makefile.local
-check "glob: ( や $ を字どおりに扱う" ns_glob_match 'a(b)$.txt' 'a(b)$.txt'
+# glob_match <glob> <path>: 1 行のパスの一覧に ns_glob_first を掛ける
+glob_match() {
+  printf '%s\n' "$2" > "$WORKDIR/path1"
+  ns_glob_first "$1" "$WORKDIR/path1" > /dev/null
+}
+check "glob: **/ は 0 段にも当たる" glob_match 'src/**/x.ts' src/x.ts
+check "glob: **/ は複数段にも当たる" glob_match 'src/**/x.ts' src/a/b/x.ts
+check "glob: 末尾の ** は配下に当たる" glob_match 'scripts/lib/**' scripts/lib/a/b.sh
+check "glob: 末尾の ** は兄弟に当たらない" not glob_match 'scripts/lib/**' scripts/night-run.sh
+check "glob: * は / をまたぐ (広めの近似)" glob_match '*.md' docs/a.md
+check "glob: . は字どおり" not glob_match 'a.b' axb
+check "glob: [...] は 1 字" glob_match '[ab].txt' a.txt
+check "glob: 先頭の ] は字どおりのクラス" glob_match '[]ab].txt' ].txt
+check "glob: \\ の次の字は字どおり" glob_match 'a\*b' 'a*b'
+check "glob: 字どおりのパス" glob_match 'Makefile' Makefile
+check "glob: 前方一致にしない" not glob_match 'Makefile' Makefile.local
+check "glob: ディレクトリは配下に当たる" glob_match 'scripts' scripts/a.sh
+check "glob: 末尾の / のディレクトリも配下に当たる" glob_match 'scripts/' scripts/a.sh
+check "glob: ( や $ を字どおりに扱う" glob_match 'a(b)$.txt' 'a(b)$.txt'
 printf 'docs/a.md\nscripts/lib/x.sh\n' > "$WORKDIR/paths"
 check "glob-first: 当たる最初のパスを出す" eq "$(ns_glob_first 'scripts/**' "$WORKDIR/paths")" scripts/lib/x.sh
 check "glob-first: 当たらなければ 1" not ns_glob_first 'src/**' "$WORKDIR/paths"
+check "glob-first: 照合できなければ当たった側" ns_glob_first 'src/**' "$WORKDIR/no-such-file"
 check "overlap: 広い glob と具体的な glob" ns_globs_overlap 'src/**' 'src/schema/*.sql'
 check "overlap: **/ の 0 段" ns_globs_overlap 'pnpm-lock.yaml' '**/pnpm-lock.yaml'
+check "overlap: 両方が glob の配下" ns_globs_overlap 'web/**' '**/pnpm-lock.yaml'
+check "overlap: 固定部分が前方一致" ns_globs_overlap 'src/**/*.ts' 'src/db/**'
+check "overlap: 同じパス" ns_globs_overlap 'Makefile' 'Makefile'
 check "overlap: 別のディレクトリは重ならない" not ns_globs_overlap 'docs/**' 'scripts/*.sh'
+check "overlap: 別のファイルは重ならない" not ns_globs_overlap 'pnpm-lock.yaml' 'web/pnpm-lock.yaml'
+printf '## 受け入れ条件\n```text\nfrom-acceptance\n```\n## 触ってよいファイル\n```text\ndocs/**\n```\n## 決定事項\n```text\nfrom-decisions\n```\n' \
+  > "$WORKDIR/sections.md"
+check "allowed: UTF-8 のロケールでも別の節を拾わない" \
+  eq "$(LC_ALL=en_US.UTF-8 ns_allowed_files "$WORKDIR/sections.md")" 'docs/**'
 check "window: 範囲の中" ns_in_window 03 1 6
 check "window: 終わりの時刻は外" not ns_in_window 6 1 6
 check "window: 日をまたぐ範囲" ns_in_window 23 22 5
@@ -73,6 +91,8 @@ conf_out() {
 check "conf: 既定値" eq "$(conf_out '# c\n\n')" '1|1|||'
 check "conf: 値と CRLF" eq "$(conf_out 'NIGHT_MAX_ISSUES=3\r\nNIGHT_MAX_TURNS=050\nNIGHT_HOT_FILES=pnpm-lock.yaml **/schema.sql\n')" \
   '1|3|50||pnpm-lock.yaml **/schema.sql'
+check "conf: 空白だけの HOT_FILES は空" eq "$(conf_out 'NIGHT_HOT_FILES=  \n')" '1|1|||'
+check "conf: HOT_FILES の前後の空白を落とす" eq "$(conf_out 'NIGHT_HOT_FILES= a  b \n')" '1|1|||a  b'
 check "conf: 知らない KEY は拒否" not conf_out 'NIGHT_FOO=1\n'
 check "conf: 整数でない値は拒否" not conf_out 'NIGHT_MAX_ISSUES=a[1]\n'
 check "conf: KEY=VALUE でない行は拒否" not conf_out 'export NIGHT_MAX_ISSUES=1\n'
@@ -122,7 +142,10 @@ for a in "$@"; do case "$a" in repos/*) path="$a" ;; esac; done
 case "$1 $2" in
   "label list") cat "$FIX/labels.txt" 2>/dev/null || true ;;
   "label create") printf '%s\n' "$3" >> "$FIX/labels.txt" ;;
-  "pr list") cat "$FIX/state/prs.json" ;;
+  "pr list")
+    case "$*" in *"--label agent-pr "*) ;; *) echo "gh stub: pr list without --label agent-pr" >&2; exit 9 ;; esac
+    cat "$FIX/state/prs.json"
+    ;;
   "issue list") cat "$FIX/wip.txt" 2>/dev/null || true ;;
   "issue comment")
     n="$3"
@@ -139,7 +162,7 @@ case "$1 $2" in
         ;;
       */dependencies/blocked_by) n="${path%/dependencies/*}"; cat "$FIX/blocked-${n##*/}.json" 2>/dev/null || echo '[]' ;;
       */comments) n="${path%/comments}"; cat "$FIX/comments-${n##*/}.json" 2>/dev/null || echo '[]' ;;
-      *"/issues?"*)
+      *"/issues?"*labels=agent-ready*)
         jq -c --rawfile r "$FIX/state/removed" '($r | split("\n") | map(select(. != "") | tonumber)) as $rm
           | map(select(.number as $n | $rm | index($n) | not))' "$FIX/issues.json"
         ;;
@@ -149,11 +172,23 @@ case "$1 $2" in
   *) echo "gh stub: unknown $*" >&2; exit 9 ;;
 esac
 EOF
-# night-run.sh のスタブ: 引数と上限の環境変数を残す。rc 0 なら、その issue を閉じる agent-pr の PR を足す
+# date のスタブ: $FIX/hour があれば +%H にその値を返す。ほかは本物へ渡す (PATH の先頭はスタブの置き場)
+cat > "$STUB/date" <<'EOF'
+#!/usr/bin/env bash
+if [ "$*" = +%H ] && [ -f "$FIX/hour" ]; then
+  cat "$FIX/hour"
+  exit 0
+fi
+PATH="${PATH#*:}" exec date "$@"
+EOF
+# night-run.sh のスタブ: 引数と上限の環境変数を残し、stdin を読み切る。rc 0 か STUB_RUN_PR があれば、
+# その issue を閉じる agent-pr の PR を足す。STUB_RUN_HOUR があれば、終わった後の時刻をそれにする
 cat > "$WORKDIR/night-run-stub.sh" <<'EOF'
+cat > /dev/null
 printf '%s %s turns=%s timeout=%s\n' "$1" "$2" "${NIGHT_MAX_TURNS:-}" "${NIGHT_ISSUE_TIMEOUT_MIN:-}" >> "$FIX/runs.log"
 rc="${STUB_RUN_RC:-0}"
-if [ "$rc" = 0 ]; then
+[ -z "${STUB_RUN_HOUR:-}" ] || printf '%s\n' "$STUB_RUN_HOUR" > "$FIX/hour"
+if [ "$rc" = 0 ] || [ -n "${STUB_RUN_PR:-}" ]; then
   jq --argjson n "$2" '. + [{number: (100 + $n), files: [{path: "pr/\($n).txt"}], closingIssuesReferences: [{number: $n}]}]' \
     "$FIX/state/prs.json" > "$FIX/state/prs.tmp" && mv "$FIX/state/prs.tmp" "$FIX/state/prs.json"
 fi
@@ -161,7 +196,7 @@ printf 'night-run stub %s\n' "$2"
 exit "$rc"
 EOF
 
-for f in security gh; do chmod +x "$STUB/$f"; done
+for f in security gh date; do chmod +x "$STUB/$f"; done
 
 # ケースの準備: new_case <名前> で $FIX を作り直す。issue は add_issue <N> <作者> <触ってよいファイル> [指紋を壊す]
 new_case() {
@@ -186,7 +221,7 @@ add_issue() {
 run_batch() {
   RC=0
   env HOME="$C/home" PATH="$STUB:$PATH" FIX="$FIX" NIGHT_RUN_BIN="$WORKDIR/night-run-stub.sh" \
-    NIGHT_NOW_HOUR="${HOUR:-2}" "$@" bash "$TARGET" > "$C/out" 2> "$C/err" || RC=$?
+    NIGHT_NOW_HOUR="${HOUR-2}" "$@" bash "$TARGET" > "$C/out" 2> "$C/err" || RC=$?
   LOGF="$C/home/.local/state/night-run/latest.log"
 }
 ran() { [ "$(cut -d' ' -f2 < "$FIX/runs.log" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
@@ -199,6 +234,13 @@ dead_pid() {
   printf '%s\n' "$p"
 }
 gh_called() { contains "$1" "$FIX/gh.log"; }
+# called_before <a> <b>: gh の呼び出し a (行全体) が b より先
+called_before() {
+  local la lb
+  la="$(grep -nxF -- "$1" "$FIX/gh.log" | head -n 1 | cut -d: -f1)"
+  lb="$(grep -nxF -- "$2" "$FIX/gh.log" | head -n 1 | cut -d: -f1)"
+  [ -n "$la" ] && [ -n "$lb" ] && [ "$la" -lt "$lb" ]
+}
 
 # --- 2. 起動の判定 ---
 new_case window
@@ -206,17 +248,35 @@ add_issue 5 OWNER 'docs/**'
 HOUR=12 run_batch
 check "window: exit 0" eq "$RC" 0
 check "window: gh を呼ばない" absent "$FIX/gh.log"
-check "window: latest.log に理由" contains "時間帯" "$LOGF"
-check "window: latest.log は nights/ の symlink" eq "$(readlink "$LOGF" | cut -d/ -f1)" nights
+check "window: 何もしない起動は latest.log を張り替えない" absent "$LOGF"
+check "window: その回のログに理由" contains "時間帯" "$(ls "$C"/home/.local/state/night-run/nights/*.log)"
+
+new_case window-recheck
+printf 'NIGHT_MAX_ISSUES=2\nNIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
+add_issue 5 OWNER 'docs/**'
+add_issue 6 OWNER 'src/**'
+echo 02 > "$FIX/hour"
+HOUR="" run_batch STUB_RUN_HOUR=09
+check "window-recheck: 2 件目の前に時間帯を見直す" ran "5 "
+check "window-recheck: 理由をログに" contains "時間帯を過ぎた" "$LOGF"
+check "window-recheck: latest.log は nights/ の symlink" eq "$(readlink "$LOGF" | cut -d/ -f1)" nights
 
 new_case lock-busy
 add_issue 5 OWNER 'docs/**'
 mkdir -p "$C/home/.local/state/night-run/lock"
-printf '%s\n' "$$" > "$C/home/.local/state/night-run/lock/pid"
+printf '%s\n%s\n' "$$" "$(ps -o lstart= -p "$$")" > "$C/home/.local/state/night-run/lock/pid"
 run_batch
 check "lock-busy: exit 0" eq "$RC" 0
 check "lock-busy: gh を呼ばない" absent "$FIX/gh.log"
-check "lock-busy: 他の回のロックを消さない" eq "$(cat "$C/home/.local/state/night-run/lock/pid")" "$$"
+check "lock-busy: 他の回のロックを消さない" eq "$(sed -n 1p "$C/home/.local/state/night-run/lock/pid")" "$$"
+
+new_case lock-reused
+add_issue 5 OWNER 'docs/**'
+mkdir -p "$C/home/.local/state/night-run/lock"
+# 生きている pid が、ロックを書いた回とは別のプロセスへ使い回された形
+printf '%s\nThu Jan  1 00:00:00 1970\n' "$$" > "$C/home/.local/state/night-run/lock/pid"
+run_batch
+check "lock-reused: 起動時刻が違えば取り直す" ran "5 "
 
 new_case lock-stale
 add_issue 5 OWNER 'docs/**'
@@ -232,11 +292,17 @@ printf 'NIGHT_MAX_ISSUES=1\nNIGHT_MAX_TURNS=30\nNIGHT_ISSUE_TIMEOUT_MIN=45\n' > 
 printf 'agent-ready\nagent-wip\nagent-failed\n' > "$FIX/labels.txt"
 add_issue 7 OWNER 'docs/**'
 add_issue 5 OWNER 'scripts/**'
+add_issue 3 OWNER 'docs/**'
+add_issue 4 OWNER 'docs/**'
+# 3 は agent-failed も付いたまま、4 は PR (issues API は PR も返す)
+jq 'map(if .number == 3 then .labels += [{name: "agent-failed"}] elif .number == 4 then .pull_request = {} else . end)' \
+  "$FIX/issues.json" > "$FIX/x.json" && mv "$FIX/x.json" "$FIX/issues.json"
 run_batch
 check "pr: exit 0" eq "$RC" 0
 check "pr: 番号の小さい順に 1 件だけ" ran "5 "
 check "pr: conf の上限を night-run.sh に渡す" contains "ymnao/example 5 turns=30 timeout=45" "$FIX/runs.log"
-check "pr: 着手時に agent-ready を agent-wip に替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-wip --remove-label agent-ready"
+check "pr: 着手時に agent-wip を付けてから agent-ready を外す" \
+  called_before "issue edit 5 --repo ymnao/example --add-label agent-wip" "issue edit 5 --repo ymnao/example --remove-label agent-ready"
 check "pr: 終了後に agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
 check "pr: agent-pr のラベルが無ければ作る" gh_called "label create agent-pr --repo ymnao/example"
 check "pr: night-run.sh の出力をログに残す" contains "night-run stub 5" "$LOGF"
@@ -248,7 +314,15 @@ add_issue 6 CONTRIBUTOR 'docs/**'
 add_issue 7 COLLABORATOR 'docs/**'
 run_batch
 check "author: 書き込み権限の無い作者の issue を飛ばす" ran "7 "
-check "author: 飛ばした issue に印を付けない" not gh_called "issue edit 5"
+check "author: 飛ばした issue を agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip,agent-ready"
+check "author: 理由をコメントする" contains "書き込み権限が無い" "$FIX/comment-6.md"
+
+new_case no-block
+add_issue 5 OWNER ''
+add_issue 6 OWNER 'docs/**'
+run_batch
+check "no-block: 触ってよいファイルの無い issue に着手しない" ran "6 "
+check "no-block: agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed"
 
 new_case blocked
 add_issue 5 OWNER 'docs/**'
@@ -267,6 +341,13 @@ add_issue 5 OWNER 'scripts/**'
 add_issue 6 OWNER 'docs/**'
 run_batch
 check "overlap: agent-pr の PR が変えたファイルに触る issue を飛ばす" ran "6 "
+
+new_case big-pr
+printf 'NIGHT_MAX_OPEN_AGENT_PRS=2\n' > "$FIX/night.conf"
+jq -n '[{number: 90, files: [range(100) | {path: "x/\(.).txt"}], closingIssuesReferences: []}]' > "$FIX/state/prs.json"
+add_issue 5 OWNER 'docs/**'
+run_batch
+check "big-pr: 変更ファイルが 100 件の PR があれば着手しない" not test -e "$FIX/runs.log"
 
 new_case max-open
 echo '[{"number": 90, "files": [], "closingIssuesReferences": []}]' > "$FIX/state/prs.json"
@@ -291,10 +372,10 @@ run_batch
 check "two: NIGHT_MAX_ISSUES で打ち切る" ran "5 6 "
 
 new_case hot
-printf 'NIGHT_MAX_ISSUES=3\nNIGHT_MAX_OPEN_AGENT_PRS=5\nNIGHT_HOT_FILES=**/pnpm-lock.yaml schema.sql\n' > "$FIX/night.conf"
+printf 'NIGHT_MAX_ISSUES=3\nNIGHT_MAX_OPEN_AGENT_PRS=5\nNIGHT_HOT_FILES=pnpm-lock.yaml schema.sql\n' > "$FIX/night.conf"
 add_issue 5 OWNER 'pnpm-lock.yaml'
 add_issue 6 OWNER 'src/**'
-add_issue 7 OWNER 'web/pnpm-lock.yaml'
+add_issue 7 OWNER 'schema.sql'
 run_batch
 check "hot: 当たる issue は 1 晩 1 件まで" ran "5 6 "
 check "hot: 飛ばした理由をログに" contains "#7: NIGHT_HOT_FILES" "$LOGF"
@@ -366,8 +447,24 @@ printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
 add_issue 5 OWNER 'docs/**'
 run_batch STUB_RUN_RC=1
 check "run-fail: exit 1" eq "$RC" 1
-check "run-fail: その issue に agent-failed" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed"
+check "run-fail: agent-ready に戻してから agent-wip を外す" \
+  called_before "issue edit 5 --repo ymnao/example --add-label agent-ready" "issue edit 5 --repo ymnao/example --remove-label agent-wip"
+check "run-fail: agent-failed は付けない" not gh_called "--add-label agent-failed"
+check "run-fail: コメントしない" not gh_called "issue comment 5"
 check "run-fail: 次の repo へ進まない" not gh_called "ymnao/second"
+
+new_case run-fail-pr
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_RUN_RC=1 STUB_RUN_PR=1
+check "run-fail-pr: exit 1" eq "$RC" 1
+check "run-fail-pr: PR があれば agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
+check "run-fail-pr: PR があれば agent-ready に戻さない" not gh_called "--add-label agent-ready"
+
+new_case stdin
+printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
+add_issue 5 OWNER 'docs/**'
+run_batch
+check "stdin: night-run.sh が stdin を読んでも次の repo へ進む" gh_called "repos/ymnao/second/contents/.claude/night.conf"
 
 new_case run-stopped
 add_issue 5 OWNER 'docs/**'

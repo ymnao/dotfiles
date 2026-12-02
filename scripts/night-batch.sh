@@ -62,7 +62,6 @@ chmod 700 "$STATE_DIR"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 LOG="$STATE_DIR/nights/$stamp.log"
 : > "$LOG"
-ln -sfn "nights/$stamp.log" "$STATE_DIR/latest.log"
 
 log() {
   printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG" >&2
@@ -78,23 +77,33 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/night-batch.XXXXXX")"
 locked=0
 trap '[[ "$locked" == 0 ]] || rm -rf "$LOCK"; rm -rf "$tmp"' EXIT
 
-# ロック: mkdir で取り、pid を残す。pid が死んでいれば前の回の残りとみなして取り直す。
+# ロック: mkdir で取り、pid とそのプロセスの起動時刻を残す。pid が死んでいるか、起動時刻が違う (再起動の後に
+# pid が別のプロセスへ使い回された) なら、前の回の残りとみなして取り直す。
 # pid が無いロックは書き込みの途中かもしれないので取らない (残ったら手で消す)
+started_of() {
+  ps -o lstart= -p "$1" 2>/dev/null || true
+}
 take_lock() {
-  local pid
+  local pid started
   if ! mkdir "$LOCK" 2>/dev/null; then
-    pid="$(cat "$LOCK/pid" 2>/dev/null || true)"
-    [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null || return 1
+    pid="$(sed -n 1p "$LOCK/pid" 2>/dev/null || true)"
+    started="$(sed -n 2p "$LOCK/pid" 2>/dev/null || true)"
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    if kill -0 "$pid" 2>/dev/null && [[ "$(started_of "$pid")" == "$started" ]]; then
+      return 1
+    fi
     rm -rf "$LOCK"
     mkdir "$LOCK" 2>/dev/null || return 1
   fi
   locked=1
-  printf '%s\n' "$$" > "$LOCK/pid"
+  printf '%s\n%s\n' "$$" "$(started_of "$$")" > "$LOCK/pid"
 }
 if ! take_lock; then
   log "ロック中なので何もしない (${LOCK}。前の回が動いていないなら消す)"
   exit 0
 fi
+# 何もしなかった起動が、その夜のログを隠さないよう、ロックを取ってから張り替える
+ln -sfn "nights/$stamp.log" "$STATE_DIR/latest.log"
 
 gh_token="$(security find-generic-password -s "$KC_GH" -w)" || die "Keychain に $KC_GH が無い"
 ghb() {
@@ -143,8 +152,8 @@ release_failed() {
 # is_hot <allowed.txt>: 触ってよいファイルのどれかが NIGHT_HOT_FILES のどれかと重なりうるか
 is_hot() {
   local g h hots=()
-  [[ -n "$CONF_HOT_FILES" ]] || return 1
   read -r -a hots <<<"$CONF_HOT_FILES"
+  [[ "${#hots[@]}" -gt 0 ]] || return 1
   while IFS= read -r g; do
     for h in "${hots[@]}"; do
       ! ns_globs_overlap "$g" "$h" || return 0
@@ -155,29 +164,43 @@ is_hot() {
 
 # 1 件を選んで issue 番号を $picked に入れる (選べなければ空)。$picked_hot はその issue が NIGHT_HOT_FILES に
 # 当たるか。$done_list は今夜扱った番号。
+# この関数は process_repo の || の中で呼ばれ、errexit が効かない。jq や gh の失敗は 1 つずつ見て、飛ばす側に倒す。
 # Why not 番号を出力してコマンド置換で受ける: 中で $done_list に足した番号がサブシェルごと消え、
 # 指紋の不一致で付け替えに失敗した issue に、次の周でもう一度コメントする
 pick_issue() {
-  local repo="$1" cand="$tmp/cand.json" json n a g hit blocked fp_body fp_comment hot
+  local repo="$1" cand="$tmp/cand.json" json n a g hit big blocked fp_body fp_comment hot
   picked=""
   picked_hot=0
-  jq -r '.[].files[]?.path' "$tmp/prs.json" > "$tmp/pr-files.txt"
-  jq -c '[.[] | select(.pull_request == null)
+  # gh pr list の files は PR ごとに 100 件で切れうる (推定)。切れた PR があれば、どの issue とも重なりうるとみなす
+  if ! jq -r '.[].files[]?.path' "$tmp/prs.json" > "$tmp/pr-files.txt" \
+    || ! big="$(jq -r '[.[] | select((.files | length) >= 100) | "#\(.number)"] | join(" ")' "$tmp/prs.json")" \
+    || ! jq -c '[.[] | select(.pull_request == null)
       | select([.labels[].name] | (index("agent-wip") or index("agent-failed")) | not)]
-    | sort_by(.number) | .[]' "$tmp/issues.json" > "$tmp/cands.jsonl"
+      | sort_by(.number) | .[]' "$tmp/issues.json" > "$tmp/cands.jsonl"; then
+    log "$repo: PR か issue の一覧を読めないので飛ばす"
+    return 0
+  fi
+  if [[ -n "$big" ]]; then
+    log "$repo: agent-pr の open PR (${big}) の変更ファイルが 100 件以上あり、重なりを判定できないので飛ばす"
+    return 0
+  fi
   while IFS= read -r json; do
     printf '%s\n' "$json" > "$cand"
-    n="$(jq -r .number "$cand")"
-    a="$(jq -r .author_association "$cand")"
+    n="$(jq -r .number "$cand")" || continue
+    [[ "$n" =~ ^[0-9]+$ ]] || continue
     case " $done_list " in *" $n "*) continue ;; esac
+    a="$(jq -r .author_association "$cand")" || continue
     if ! nc_is_privileged "$a"; then
-      log "$repo#$n: 本文の作者に書き込み権限が無い (${a}) ので飛ばす"
+      log "$repo#$n: 本文の作者に書き込み権限が無い (${a})"
+      release_failed "$repo" "$n" "本文の作者に書き込み権限が無い。夜間ランナーは書き込み権限のある人が作った issue だけを扱う"
+      done_list="$done_list $n"
       continue
     fi
-    ns_block "$cand" > "$tmp/block.md"
-    ns_allowed_files "$tmp/block.md" > "$tmp/allowed.txt"
-    if [[ ! -s "$tmp/allowed.txt" ]]; then
-      log "$repo#$n: grill のブロックに触ってよいファイルが無いので飛ばす"
+    if ! ns_block "$cand" > "$tmp/block.md" || ! ns_allowed_files "$tmp/block.md" > "$tmp/allowed.txt" \
+      || [[ ! -s "$tmp/allowed.txt" ]]; then
+      log "$repo#$n: grill のブロックに触ってよいファイルが無い"
+      release_failed "$repo" "$n" "grill のブロック (触ってよいファイル) が無い。/grill-issue で詰めてから agent-ready にする"
+      done_list="$done_list $n"
       continue
     fi
     hit=""
@@ -198,7 +221,10 @@ pick_issue() {
       log "$repo#$n: blocked-by を取れないので飛ばす (${gh_error})"
       continue
     fi
-    blocked="$(jq -r 'map(select(.state == "open") | "#\(.number)") | join(" ")' "$tmp/blocked.json")"
+    if ! blocked="$(jq -r 'map(select(.state == "open") | "#\(.number)") | join(" ")' "$tmp/blocked.json")"; then
+      log "$repo#$n: blocked-by を読めないので飛ばす"
+      continue
+    fi
     if [[ -n "$blocked" ]]; then
       log "$repo#$n: open な blocked-by (${blocked}) があるので飛ばす"
       continue
@@ -207,8 +233,8 @@ pick_issue() {
       log "$repo#$n: コメントを取れないので飛ばす (${gh_error})"
       continue
     fi
-    fp_body="$(ns_block_fingerprint "$cand")"
-    fp_comment="$(ns_comment_fingerprint "$tmp/comments.json")"
+    fp_body="$(ns_block_fingerprint "$cand")" || fp_body=""
+    fp_comment="$(ns_comment_fingerprint "$tmp/comments.json")" || fp_comment=""
     if [[ -z "$fp_body" || "$fp_body" != "$fp_comment" ]]; then
       log "$repo#$n: grill のブロックの指紋が一致しない (本文 ${fp_body:-なし} / コメント ${fp_comment:-なし})"
       release_failed "$repo" "$n" "grill のブロックが、/grill-issue が指紋を残した時点から変わっている (または指紋のコメントが無い)。/grill-issue でやり直す"
@@ -235,7 +261,7 @@ process_repo() {
   fi
   IFS='|' read -r CONF_MAX_OPEN_AGENT_PRS CONF_MAX_ISSUES CONF_MAX_TURNS CONF_ISSUE_TIMEOUT_MIN CONF_HOT_FILES \
     < "$tmp/conf.txt"
-  # agent-pr は night-run.sh の gh pr create が付ける。無いと push の後で PR の作成ごと落ちる
+  # agent-pr は night-run.sh が PR を作った後に付ける。ラベルが無いと付かず、PR を数え損ねる
   if ! ghb label list --repo "$repo" --limit 200 --json name --jq '.[].name' > "$tmp/labels.txt"; then
     log "$repo: ラベルの一覧を取れないので飛ばす"
     return 0
@@ -261,9 +287,11 @@ process_repo() {
     return 0
   fi
   while IFS= read -r stale; do
-    [[ -n "$stale" ]] || continue
-    ! jq -e --argjson n "$stale" 'any(.[].closingIssuesReferences[]?; .number == $n)' "$tmp/prs.json" >/dev/null \
-      || continue
+    [[ "$stale" =~ ^[0-9]+$ ]] || continue
+    rc=0
+    jq -e --argjson n "$stale" 'any(.[].closingIssuesReferences[]?; .number == $n)' "$tmp/prs.json" >/dev/null || rc=$?
+    # jq -e は偽で 1、読めないときはそれ以外。読めないときは付け替えない
+    [[ "$rc" == 1 ]] || continue
     log "$repo#$stale: agent-wip のまま閉じる先の PR が無いので agent-failed に付け替える"
     release_failed "$repo" "$stale" "前の夜間ランナーが途中で終わり、agent-wip が残っていた (閉じる先の PR は無い)"
   done < "$tmp/wip.txt"
@@ -271,11 +299,20 @@ process_repo() {
   done_list=""
   hot_used=0
   while [[ "$processed" -lt "$CONF_MAX_ISSUES" ]]; do
+    # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、2 件目からは朝にかかりうる
+    if ! ns_in_window "${NIGHT_NOW_HOUR:-$(date +%H)}" "$WINDOW_START" "$WINDOW_END"; then
+      log "$repo: 時間帯を過ぎたので今夜は終える"
+      return 0
+    fi
     if [[ "$processed" -gt 0 ]] && ! fetch_prs; then
       log "$repo: agent-pr の PR を取れないので今夜は終える"
       return 0
     fi
-    count="$(jq 'length' "$tmp/prs.json")"
+    count="$(jq 'length' "$tmp/prs.json")" || count=""
+    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+      log "$repo: agent-pr の PR の一覧を読めないので今夜は終える"
+      return 0
+    fi
     if [[ "$count" -ge "$CONF_MAX_OPEN_AGENT_PRS" ]]; then
       log "$repo: agent-pr の open PR が ${count} 件 (上限 ${CONF_MAX_OPEN_AGENT_PRS}) なので今夜は終える"
       return 0
@@ -293,15 +330,21 @@ process_repo() {
     done_list="$done_list $n"
     processed=$((processed + 1))
     [[ "$picked_hot" == 0 ]] || hot_used=1
-    if ! ghb issue edit "$n" --repo "$repo" --add-label agent-wip --remove-label agent-ready >/dev/null; then
+    # agent-wip を付けてから agent-ready を外す。1 回の edit で片方だけ通ると両方無い (人間が実装する) 状態になり、
+    # 後始末にも選定にも出なくなる。この順なら途中で失敗しても両方付いた側に倒れ、次の晩の後始末で拾われる
+    if ! ghb issue edit "$n" --repo "$repo" --add-label agent-wip >/dev/null; then
       log "$repo#$n: agent-wip を付けられないので今夜は終える"
+      return 0
+    fi
+    if ! ghb issue edit "$n" --repo "$repo" --remove-label agent-ready >/dev/null; then
+      log "$repo#$n: agent-ready を外せないので今夜は終える (agent-wip は次の晩に付け替える)"
       return 0
     fi
     log "$repo#$n: 着手する"
     rc=0
-    # 空の値は night-run.sh の既定になる
+    # 空の値は night-run.sh の既定になる。stdin は repos の一覧なので渡さない
     NIGHT_MAX_TURNS="$CONF_MAX_TURNS" NIGHT_ISSUE_TIMEOUT_MIN="$CONF_ISSUE_TIMEOUT_MIN" \
-      bash "$NIGHT_RUN" "$repo" "$n" >> "$LOG" 2>&1 || rc=$?
+      bash "$NIGHT_RUN" "$repo" "$n" < /dev/null >> "$LOG" 2>&1 || rc=$?
     case "$rc" in
       0 | 2)
         # 0 は PR ができた、2 は night-run.sh が agent-failed を付けた
@@ -310,8 +353,20 @@ process_repo() {
         log "$repo#$n: night-run.sh exit $rc"
         ;;
       *)
+        # exit 1 は起動前の不備 (依存・Keychain・GitHub への接続) か、印を付けられなかった回。issue の問題では
+        # ないので agent-ready に戻し、同じ不備で次の issue まで落とさないよう夜を打ち切る
+        # PR を作った後に落ちた回は、戻すと同じ issue をもう一度拾うので agent-wip を外すだけにする
         log "$repo#$n: night-run.sh exit $rc (起動できなかったか、印を付けられなかった)。今夜は打ち切る"
-        release_failed "$repo" "$n" "night-run.sh が exit ${rc} で終わった (ログは夜間ランナーのマシンの night \`${stamp}\`)"
+        if fetch_prs && jq -e --argjson n "$n" 'any(.[].closingIssuesReferences[]?; .number == $n)' \
+          "$tmp/prs.json" >/dev/null; then
+          ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
+            || log "$repo#$n: agent-wip を外せなかった"
+        elif ghb issue edit "$n" --repo "$repo" --add-label agent-ready >/dev/null \
+          && ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null; then
+          log "$repo#$n: agent-ready に戻した"
+        else
+          log "$repo#$n: agent-ready に戻せなかった (agent-wip は次の晩に付け替える)"
+        fi
         return 2
         ;;
     esac

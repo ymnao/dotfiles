@@ -114,7 +114,12 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
       「人間が実装する」を表す
 10. **事後確認**: 指紋コマンドが step 3 と同じ値を返すこと (元本文が保たれている)、
     状態コマンドが `1 / 1 / true` でラベルが期待どおりであることを確かめて報告する
-    (step 8.2 でコメントに退避したときは本文は変えていないので、ラベルだけを見る)
+    (step 8.2 でコメントに退避したときは本文は変えていないので、ラベルだけを見る)。
+    step 8.6 でコメントしたときは、ランナーが読む値も読み戻す。
+    `gh issue view <N> --repo <owner/repo> --json comments --jq '[.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) | .body | capture("<!-- grill-issue:fingerprint (?<f>\\[[0-9]+,[0-9]+\\]) -->") | .f] | last // empty'`
+    の値が、step 8.6 の指紋コマンドをもう一度打った値と一致することを確かめる。一致しなければ
+    (コメントの後に本文が変わった、権限の無いアカウントで投稿した等) ランナーは着手しないので、
+    `agent-ready` を外して報告する
 
 ## 書き戻すブロックの書式
 

@@ -463,13 +463,16 @@ publish_pr() {
     publish_error="push に失敗した"
     return 1
   fi
-  # agent-pr は night-batch.sh が数える印。ラベルが無い repo では gh pr create ごと落ちるので、
-  # night-batch.sh が先に作っておく
   if ! GH_TOKEN="$gh_token" gh pr create --repo "$repo" --base "$default_branch" --head "$branch" \
-    --title "$title" --body-file "$body" --label agent-pr > "$scan/pr-url" 2> "$scan/pr-create.log"; then
+    --title "$title" --body-file "$body" > "$scan/pr-url" 2> "$scan/pr-create.log"; then
     publish_error="PR を作れなかった (ブランチ ${branch} は push 済み)"
     return 1
   fi
+  # agent-pr は night-batch.sh が数える印。
+  # Why not gh pr create --label: ラベルが無い repo では、push の後で PR の作成ごと落ちる (単体で打ったとき)
+  GH_TOKEN="$gh_token" gh pr edit "$(tail -n 1 "$scan/pr-url")" --repo "$repo" --add-label agent-pr \
+    > /dev/null 2> "$scan/pr-label.log" \
+    || printf 'night-run: PR に agent-pr を付けられなかった (%s)\n' "$scan/pr-label.log" >&2
 }
 
 status=0
