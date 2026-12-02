@@ -1,0 +1,6 @@
+# 夜間ランナー (scripts/night-batch.sh) が回る repo の一覧。~/.config/night-run/repos に置く
+# (マシンごとに違うので dotfiles には置かない)。
+#
+# 1 行に 1 つ owner/repo を書き、上から順に回る。# 始まりと空行は読まない。
+# default branch に .claude/night.conf が無い repo は飛ばす
+ymnao/dotfiles

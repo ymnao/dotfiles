@@ -1,0 +1,20 @@
+# 夜間ランナー (scripts/night-batch.sh) の repo ごとの設定。対象 repo の .claude/night.conf に置き、
+# default branch に merge する (ランナーは GitHub の default branch から読む。無い repo は回らない)。
+#
+# KEY=VALUE を 1 行ずつ書く。# 始まりと空行は読まない。値は引用符で囲まない (source せずに読むため)。
+# 知らない KEY や整数でない値があると、その repo はその晩まるごと飛ばす。
+
+# agent-pr の open PR がこの件数以上なら、その晩は着手しない (既定 1)
+NIGHT_MAX_OPEN_AGENT_PRS=1
+
+# 1 晩に着手する issue の上限 (既定 1)
+NIGHT_MAX_ISSUES=1
+
+# 1 件あたりの claude のターン数と時間 (分) の上限。書かなければ night-run.sh の既定 (200 / 120)
+#NIGHT_MAX_TURNS=200
+#NIGHT_ISSUE_TIMEOUT_MIN=120
+
+# 1 晩に 1 件しか触らせないファイル (空白区切りの glob)。ロックファイルやスキーマのように、
+# 2 本の PR が同時に変えると衝突しやすいもの。重なりは最初のワイルドカードより前の固定部分で見るので、
+# 先頭がワイルドカードの glob (**/schema.sql など) はすべての issue に当たる。パスで書く
+#NIGHT_HOT_FILES=pnpm-lock.yaml db/schema.sql

@@ -14,7 +14,7 @@ set -euo pipefail
 #   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、何も公開せずに印を付ける
 #   4. /dev が止めた: 止めた理由をコメントして印を付ける (照合に当たれば理由を載せない)
 #   5. 材料が無い・turn と時間の上限・シグナル: 何も公開せずに印を付ける
-#   6. gh の失敗と起動前の不備: 起動前なら srt を起動せずに exit 1、PR の作成の失敗は印を付ける
+#   6. gh の失敗と起動前の不備: 起動前なら srt を起動せずに exit 1、PR の作成の失敗は印を付ける。走った後に印を付けられなければ exit 3
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -410,6 +410,8 @@ check "pr: PR の head は push したブランチ" eq "$(arg_after --head "$C/l
 check "pr: PR の base は default branch" eq "$(arg_after --base "$C/log/pr-create-args")" main
 check "pr: PR の repo" eq "$(arg_after --repo "$C/log/pr-create-args")" ymnao/example
 check "pr: PR の題は中が書いたもの" eq "$(arg_after --title "$C/log/pr-create-args")" "feat: 変更する"
+check "pr: 作った PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
+check "pr: PR の作成にはラベルを付けない (ラベルの無い repo で落ちないため)" not grep -qxF -- --label "$C/log/pr-create-args"
 check "pr: PR の本文は中が書いたもの" contains "## Summary" "$C/log/pr-body.md"
 check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$C/log/pr-body.md"
 check "pr: 公開前に secretlint に掛ける" contains "pr-body.md" "$C/log/secretlint.log"
@@ -575,6 +577,8 @@ run_case pr-create-fail STUB_GH_FAIL="pr create"
 check "pr-create-fail: exit 2" eq "$RC" 2
 check "pr-create-fail: agent-failed を付ける" labeled
 check "pr-create-fail: push 済みのブランチをコメントに書く" contains "push 済み" "$C/log/comment.md"
+run_case mark-fail STUB_CLAUDE=dev-failed STUB_GH_FAIL="issue edit"
+check "mark-fail: 走った後に印を付けられなければ exit 3" eq "$RC" 3
 run_case issue-view-fail STUB_GH_FAIL="issue view"
 check "issue-view-fail: exit 1" eq "$RC" 1
 check "issue-view-fail: srt を起動しない" absent "$C/log/srt-env"

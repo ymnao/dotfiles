@@ -15,7 +15,7 @@
 #   (理由は docs/night-runner-isolation.md の「資格情報」)
 # - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
-#   終了時に runs/ の同じ名前へ移す。CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
+#   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
 #   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
@@ -23,8 +23,8 @@
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
 #   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は github.com だけ)
 #
-# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった、または公開か
-#       印付けができなかった (stderr を見る)
+# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった (stderr を見る) /
+#       3 = 走ったが、issue へのコメントか agent-failed の付与ができなかった
 #
 # 依存: bash 3.2+ / jq / gh / git / node / security (macOS) / claude-night/ に pnpm install した srt /
 #       dotfiles に pnpm install した secretlint
@@ -56,11 +56,12 @@ die() {
   exit 1
 }
 
-# Why not 素の [[ =~ ]]: 範囲 [A-Za-z] は UTF-8 ロケールで ASCII 以外の文字にも当たりうる
+# shellcheck source=scripts/lib/night-common.sh
+. "$SCRIPT_DIR/lib/night-common.sh"
+
 valid_args() {
   local LC_ALL=C
-  # repo 名は . 始まり (.github) を許すので、. と .. だけを別に弾く (URL とパスの両方に入るため)
-  [[ "$1" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ && "${1#*/}" != "." && "${1#*/}" != ".." && "$2" =~ ^[0-9]+$ ]]
+  nc_valid_repo "$1" && [[ "$2" =~ ^[0-9]+$ ]]
 }
 
 # default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
@@ -119,6 +120,8 @@ chmod 700 "$STATE_DIR"
 # 同じ秒に同じ issue を走らせると、前の回の runs/<id> の中へ入れ子で移し、前の結果を読み直すことになる
 [[ ! -e "$final" ]] || die "同じ run の id の結果が既にある: $final"
 mkdir "$run"
+# night-batch.sh の後始末は、この pid が生きている work/ を実行中として残す
+printf '%s\n' "$$" > "$run/runner.pid"
 work="$run"
 mkdir -p "$run/tmp" "$run/git" "$run/config" "$run/cwd" "$run/out" "$run/issue"
 
@@ -184,17 +187,17 @@ valid_branch "$default_branch" || die "default branch の名前を扱えない: 
 GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" \
   --json number,title,body,labels,state,url,comments > "$run/issue/raw.json" \
   || die "gh issue view が失敗した"
-jq '{number, title, body, state, url, labels: [.labels[].name],
-     comments: [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+jq --argjson priv "$(nc_privileged_json)" '{number, title, body, state, url, labels: [.labels[].name],
+     comments: [.comments[] | select(.authorAssociation as $a | $priv | index($a))
        | {author: .author.login, createdAt, body}]}' "$run/issue/raw.json" > "$run/issue/issue.json" \
   || die "issue を読めない"
 [[ "$(jq -r .state "$run/issue/issue.json")" == "OPEN" ]] || die "issue が open でない: ${repo}#${issue}"
 # この issue を参照している open な issue のうち、同じ repo で書き込み権限のある人が書いたもの (/dev の step 1)
 GH_TOKEN="$gh_token" gh api "repos/$repo/issues/$issue/timeline" --paginate > "$run/issue/timeline-raw.json" \
   || die "issue の timeline を取れない"
-jq -s --arg repo "$repo" 'add // [] | [.[] | select(.event == "cross-referenced" and .source.issue.state == "open"
+jq -s --arg repo "$repo" --argjson priv "$(nc_privileged_json)" 'add // [] | [.[] | select(.event == "cross-referenced" and .source.issue.state == "open"
     and .source.issue.pull_request == null and .source.issue.repository.full_name == $repo
-    and (.source.issue.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+    and (.source.issue.author_association as $a | $priv | index($a)))
   | .source.issue | {url: .html_url, title, body}]' "$run/issue/timeline-raw.json" > "$run/issue/cross-refs.json" \
   || die "issue の timeline を読めない"
 rm -f "$run/issue/raw.json" "$run/issue/timeline-raw.json"
@@ -261,7 +264,7 @@ finalize() {
     copy_failed=1
     printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
-  local d f rel src="$run/config/projects"
+  local f rel src="$run/config/projects"
   if [[ -d "$src" && ! -L "$src" ]]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$src/"}"
@@ -284,11 +287,7 @@ finalize() {
       printf 'night-run: 結果を写せなかった: %s\n' "$f" >&2
     fi
   done
-  for d in clone tmp config out; do
-    [[ -e "$run/$d" || -L "$run/$d" ]] || continue
-    [[ -L "$run/$d" ]] || chmod -R u+rwx "$run/$d" 2>/dev/null || true
-    rm -rf "${run:?}/$d" || printf 'night-run: %s を消せなかった: %s\n' "$d" "$run/$d" >&2
-  done
+  nc_scrub_run_dir "$run" || true
 }
 trap finalize EXIT
 
@@ -469,6 +468,11 @@ publish_pr() {
     publish_error="PR を作れなかった (ブランチ ${branch} は push 済み)"
     return 1
   fi
+  # agent-pr は night-batch.sh が数える印。
+  # Why not gh pr create --label: ラベルが無い repo では、push の後で PR の作成ごと落ちる (単体で打ったとき)
+  GH_TOKEN="$gh_token" gh pr edit "$(tail -n 1 "$scan/pr-url")" --repo "$repo" --add-label agent-pr \
+    > /dev/null 2> "$scan/pr-label.log" \
+    || printf 'night-run: PR に agent-pr を付けられなかった (%s)\n' "$scan/pr-label.log" >&2
 }
 
 status=0
@@ -530,5 +534,5 @@ jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg 
   <<<"$result" >> "$usage"
 
 printf 'night-run: %s#%s → %s%s (run: %s)\n' "$repo" "$issue" "$outcome" "${pr_url:+ $pr_url}" "$run_id"
-[[ "$status" == 0 ]] || exit 1
+[[ "$status" == 0 ]] || exit 3
 [[ "$outcome" == "pr" ]] || exit 2
