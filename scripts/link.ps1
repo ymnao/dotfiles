@@ -342,7 +342,7 @@ if (Test-Path $claudeAgentsSource) {
     New-DirectoryLink -Source $claudeAgentsSource -Destination $claudeAgentsDest
 }
 
-# claude-night/ (夜間ランナーの ~/.claude-night) は配線しない。ランナーは macOS の Keychain と srt を前提にする
+# claude-night/ (夜間ランナーの ~/.claude-night) と launchd/ (その LaunchAgent) は配線しない。ランナーは macOS の Keychain と srt を前提にする
 $claudeRulesSource = Join-Path $DOTFILES_DIR "claude\rules"
 $claudeRulesDest = Join-Path $claudeDir "rules"
 if (Test-Path $claudeRulesSource) {

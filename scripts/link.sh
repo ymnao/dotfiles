@@ -173,6 +173,26 @@ if [[ -f "$DOTFILES_DIR/claude-night/settings.json" && "$(uname -s)" == "Darwin"
     done
 fi
 
+# 夜間ランナーの LaunchAgent。symlink ではなく展開したコピーを置く (理由は launchd/night-run.plist の冒頭)。
+# Disabled のまま置くので、ここでは動き出さない
+if [[ -f "$DOTFILES_DIR/launchd/night-run.plist" && "$(uname -s)" == "Darwin" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/night-plist.sh
+    source "$SCRIPT_DIR/lib/night-plist.sh"
+    night_label="local.dotfiles.night-run"
+    night_dest="$HOME/Library/LaunchAgents/$night_label.plist"
+    # launchd は StandardErrorPath の親を作らない (推定) ので先に作る。権限は night-batch.sh と同じ
+    { mkdir -p "$HOME/.local/state/night-run" && chmod 700 "$HOME/.local/state/night-run"; } \
+        || warn "ログの置き場を作れなかった: $HOME/.local/state/night-run"
+    night_rc=0
+    night_plist_install "$DOTFILES_DIR/launchd/night-run.plist" "$DOTFILES_DIR" "$HOME" "$night_dest" || night_rc=$?
+    case "$night_rc" in
+        0) info "Placed: $night_dest (読み込み済みなら launchctl bootout gui/$(id -u)/$night_label の後に bootstrap し直す)" ;;
+        2) skip "$night_dest (変更なし)" ;;
+        # Why not error: 後ろの codex などの配線まで止めない (agent の sandbox からは ~/Library に書けない)
+        *) warn "LaunchAgent を置けなかった: $night_dest" ;;
+    esac
+fi
+
 # Codex CLI configuration
 if [[ -d "$DOTFILES_DIR/codex" ]]; then
     # codex 自身と同じく CODEX_HOME があればそちらに張る。テストが fixture を .codex という

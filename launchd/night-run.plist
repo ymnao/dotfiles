@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  夜間ランナー (scripts/night-batch.sh) の LaunchAgent のテンプレート。scripts/link.sh が
+  @DOTFILES@ / @HOME@ / @PATH@ をそのマシンの絶対パスに展開して ~/Library/LaunchAgents/ にコピーする。
+  Why not symlink: launchd.plist は ~ も $HOME も展開しないので user 名入りのパスを repo に書くことになり、
+  symlink だと repo のこのファイルの編集が無人の実行にそのまま効く。brew services と同じく展開してコピーする。
+  Disabled は置いただけで動かさないため。有効化は user が launchctl enable で行う (docs/night-runner-isolation.md)
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.dotfiles.night-run</string>
+	<key>Disabled</key>
+	<true/>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>@DOTFILES@/scripts/night-batch.sh</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>@HOME@</string>
+		<key>PATH</key>
+		<string>@PATH@</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>1</integer>
+		<key>Minute</key>
+		<integer>0</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>@HOME@/.local/state/night-run/launchd.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/.local/state/night-run/launchd.log</string>
+</dict>
+</plist>

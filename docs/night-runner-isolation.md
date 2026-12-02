@@ -237,6 +237,36 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   agent が書き換えた clone の中のスクリプトを実行するので、そこから任意のコマンドが打てる。範囲を決めるのは
   `srt` と、中に秘密が無いことだけ
 
+## LaunchAgent (#560)
+
+`make link` が `launchd/night-run.plist` を展開して `~/Library/LaunchAgents/local.dotfiles.night-run.plist` に
+コピーする (macOS のみ)。展開するのは dotfiles の場所・HOME・PATH で、PATH は `make link` を打ったシェルで見つかった
+`jq` `gh` `git` `node` `claude` のディレクトリに `/usr/bin:/bin:/usr/sbin:/sbin` を足したもの。`man launchd.plist` に
+`~` や `$HOME` を展開する記述が無いので絶対パスに展開する。brew services と同じく symlink ではなくコピーにして、
+repo のテンプレートの編集が `make link` を打つまで無人の実行に効かないようにする。
+
+- 毎日 1:00 に `scripts/night-batch.sh` を起動する。スリープ中に逃した回は起床時に 1 回だけ起動し、時間帯
+  (既定 1〜6 時) の外なら何もしない
+- 起動するのは dotfiles の作業ツリーのその時点のファイルなので、夜にチェックアウトしているブランチの版が走る
+- `night-batch.sh` の判定と結果は `~/.local/state/night-run/latest.log` (時間帯の外とロック中の回は張り替えない)。
+  stdout と stderr は毎回 `~/.local/state/night-run/launchd.log` に追記される (ローテートしない)。`latest.log` の行も
+  stderr に出るので重なるが、ログを作る前に止まった回の理由はこちらにしか残らない
+- テンプレート・PATH・dotfiles の場所を変えたら `make link` を打ち直し、読み込み済みなら `bootout` してから
+  `bootstrap` し直す
+
+有効化は user が fish で行う。plist は `Disabled` のまま置くので、`make link` だけでは動かない。
+
+```fish
+launchctl enable gui/(id -u)/local.dotfiles.night-run
+launchctl bootstrap gui/(id -u) ~/Library/LaunchAgents/local.dotfiles.night-run.plist
+```
+
+昼に `launchctl kickstart gui/(id -u)/local.dotfiles.night-run` を打ち、`launchd.log` の末尾に「時間帯 (1〜6 時) の外
+なので何もしない」が出て、`launchctl print gui/(id -u)/local.dotfiles.night-run` の `last exit code` が 0 なら、起動と
+PATH の bash までは通っている。Keychain と `gh` は時間帯の中でしか通らないので、`~/.config/night-run/repos` に
+`agent-ready` の issue が無い repo だけを書いた晩の `latest.log` で確かめる。止めるときは `launchctl bootout` の後に
+`launchctl disable` する (同じ service-target)。
+
 ## 実機の確認手順
 
 user のシェルで、ランナーと同じ `srt` の設定を使って打つ。設定は
@@ -274,7 +304,7 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
   資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・push と PR の作成・止まったときの
   `agent-failed`) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
   (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
-  LaunchAgent の plist と配線は #560 の 2 本目の PR
+  LaunchAgent の plist と配線は「LaunchAgent (#560)」
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
 - repo 固有のレジストリを許可する置き場
