@@ -104,6 +104,32 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 | 同上 (`denyWrite` に `config` と `hooks`) | どちらも `Operation not permitted`。ブランチ作成・commit・push は 0 |
 | token の残り | 実行後の作業 dir と設定 dir に token の文字列は無い |
 
+## 許可の照合 (2026-12-02、#568 での試運転 4 回と実測)
+
+夜間は `dontAsk` なので、allow に当たらないツール呼び出しは確認なしで拒否される (`permission_denials` に残る)。
+試運転は 4 回とも `/dev` の途中で止まり、4 回とも照合の外れが止まった原因に含まれていた (1 回目は `cd` や
+`git -C` を付けた形の拒否と、`make gate` の改ざん検知の 2 つ)。
+
+- **`$HOME` などの変数や `$(...)` を含む Bash は、allow と同じ文字列でも当たらない**。user のシェルで `claude -p`
+  (haiku、`dontAsk`、組み込み sandbox は無効) に打たせて測った。allow に入れた `bash "$HOME/nr-a.sh" x` は拒否、
+  `bash ~/nr-c.sh x` と `bash /tmp/nr-b.sh x` は通り、allow に入れない対照の `bash /tmp/nr-d.sh x` は拒否、
+  `bash /tmp/nr-e.sh "$(echo y)"` (allow は `bash /tmp/nr-e.sh:*`) は拒否。`echo` は allow が無くても通ったので、
+  対照には使えない。このため skill のスクリプトは `bash ~/.claude/skills/...` の形で呼び、allow もその形で書く。
+  `/issue` step 8・9 の `"$(cat …)"` は夜間には通らないので、`/dev` の非対話モードに渡し方を書いた
+- **Read の allow は、要求したパスと symlink の先の両方に当たったときだけ効く** (公式の permissions の「Symlinks」)。
+  `config/skills` などの先は dotfiles の中にあるので、ランナーが実行ごとに dotfiles の `claude/` と `agents/` の
+  Read を許す設定を作り、`claude -p --settings` で足す。場所がマシンごとに違うので、`claude-night/settings.json`
+  には書けない
+- **clone の `.claude/settings.json` の allow は使われない**。`-p` では trust していないフォルダの project の
+  allow を読まず、stderr に `this workspace has not been trusted` と出る (公式の permissions の
+  「Project allow rules and workspace trust」)。夜間に要るもの (`make gate` など) は `claude-night/settings.json` に置く
+- 書き換えも外れる。2 回目の試運転では、agent が skill のスクリプトを clone や `config/` のパスに書き換えて打ち、
+  拒否された。`CONDITIONS.md` に「書かれた形のまま打つ」と書いている
+
+試運転で通ったのは、中継を通る `/v1/messages`・`out/` への Write・ブランチ作成と commit・`srt` の中の `make gate`・
+止まったときのコメントと `agent-failed`・後始末・`usage.tsv`。tier の判定から先 (レビュー・codex-review・
+push・PR の作成) はまだ通していない。
+
 ## 資格情報
 
 **`srt` の中には秘密を 1 つも渡さない** (2026-11-29 決定)。中の agent は prompt injection や誤りで、読めたものを
@@ -224,7 +250,7 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
    `Operation not permitted` になり、`git ls-remote https://github.com/<owner/repo>` は成功し、
    `curl -sS https://api.github.com` は proxy に拒否されること
 6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
-   になること (`/pr` は skill のスクリプトを `$HOME/.claude/skills/...` で呼ぶので、そこだけを開けている)
+   になること (`/pr` は skill のスクリプトを `~/.claude/skills/...` で呼ぶので、そこだけを開けている)
 7. `srt` の中で `setsid` したプロセス (数秒待ってから `config/` に書く) を残して `srt` を終え、外で実行ディレクトリを
    別の名前へ移した後に、そのプロセスが元のパスにも移した先にも書けないこと (後始末の前提)
 8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき

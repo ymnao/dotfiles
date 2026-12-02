@@ -369,7 +369,12 @@ check "pr: CONDITIONS.md に issue の内容のパス" contains "$WORK/issue/iss
 check "pr: CONDITIONS.md に結果の置き場" contains "結果の置き場: $WORK/out" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に非対話がある" contains "非対話" "$RUN/CONDITIONS.md"
 check "pr: CONDITIONS.md に Bash は cd と git -C を付けずに打つとある" contains "\`cd\`・\`git -C\` を付けず" "$RUN/CONDITIONS.md"
-check "pr: CONDITIONS.md に skill のコマンドは HOME のパスのまま打つとある" contains '`"$HOME/..."` のパスを含めて書かれた形のまま' "$RUN/CONDITIONS.md"
+check "pr: CONDITIONS.md に skill のコマンドは ~ のパスのまま打つとある" contains '`~/...` のパスを含めて書かれた形のまま' "$RUN/CONDITIONS.md"
+check "pr: CONDITIONS.md に変数を含むコマンドは許可に外れるとある" contains '`$HOME` などの変数や `$(...)` を含むコマンドは' "$RUN/CONDITIONS.md"
+check "pr: claude に追加の設定を渡す" eq "$(arg_after --settings "$C/log/claude-args")" "$WORK/claude-settings.json"
+check "pr: 追加の設定は symlink の先の dotfiles の claude/ と agents/ の Read だけを許す" \
+  eq "$(jq -c '.' "$RUN/claude-settings.json")" \
+  "$(jq -nc --arg d "$(cd "$REPO_ROOT" && pwd -P)" '{permissions: {allow: ["Read(/\($d)/claude/**)", "Read(/\($d)/agents/**)"]}}')"
 check "pr: srt の中で改ざん検知を SKIP させるパスは無い" test ! -e "$WORK/no-home"
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
   eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"

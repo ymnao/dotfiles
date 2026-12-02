@@ -4,7 +4,7 @@
 # 作った commit を git bundle にして外へ渡す
 #
 # 値はすべて環境変数で受け取る (NR_GITHUB_URL / NR_REPO / NR_CLONE / NR_OUT / NR_DEFAULT_BRANCH /
-# NR_CLAUDE_BIN / NR_MAX_TURNS / NR_PROMPT)
+# NR_CLAUDE_BIN / NR_MAX_TURNS / NR_PROMPT / NR_CLAUDE_SETTINGS)
 #
 # stdout は claude の stream-json だけにする (呼び側が jq で読む)。git の出力は stderr へ
 
@@ -19,6 +19,7 @@ cd "$NR_CLONE" || exit 1
 env NO_PROXY= no_proxy= "$NR_CLAUDE_BIN" -p \
   --permission-mode dontAsk \
   --permission-prompts none \
+  --settings "$NR_CLAUDE_SETTINGS" \
   --max-turns "$NR_MAX_TURNS" \
   --output-format stream-json \
   --verbose \

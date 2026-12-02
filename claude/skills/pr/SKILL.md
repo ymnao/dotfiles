@@ -14,7 +14,7 @@ Run each `gh` command as a bare invocation and substitute prior output literally
 1. Resolve the default branch and gather local branch info:
    - Run `gh repo view --json defaultBranchRef --jq '.defaultBranchRef.name'` — yields the default branch (e.g. `main`)
    - If that fails (no GitHub remote), use the empty string; the script falls back to `refs/remotes/origin/HEAD`
-   - Run `bash "$HOME/.claude/skills/pr/scripts/gather-branch-info.sh" <default-branch>` substituting the value literally
+   - Run `bash ~/.claude/skills/pr/scripts/gather-branch-info.sh <default-branch>` substituting the value literally
 2. Check for an existing OPEN PR for this branch (avoids creating a duplicate):
    - Run `gh repo view --json owner --jq '.owner.login'` — yields `<owner>`
    - Run `gh pr list --state open --limit 100 --json number,url,headRefName,baseRefName,headRepositoryOwner,files,changedFiles --jq '.[] | ([.files[].path] | unique) as $p | {number, url, headRefName, baseRefName, owner: .headRepositoryOwner.login, changedFiles, listed: ($p | length), renamed: [.files[] | select(.changeType == "RENAMED") | .path], paths: $p}'` as a bare invocation (1 PR が 1 行で出る), then read the output and keep the rows whose `headRefName` equals `branch_name`, `baseRefName` equals `base_branch`, and `owner` equals `<owner>`
@@ -33,7 +33,7 @@ Run each `gh` command as a bare invocation and substitute prior output literally
      - 最新化と CI の再実行の見込み回数 (推奨順で後になる PR 1 本につき 1 回。直前の merge の後にまとめて最新化する前提)
 3. Pre-check: if `commit_count` is 0 → report no commits from base branch and stop
 4. Classify risk and run tier-appropriate review (do NOT skip this step):
-   - Run `bash "$HOME/.claude/skills/pr/scripts/classify-risk.sh" <base_branch>` — yields `{"tier": ..., "reasons": [...]}`。tier と reasons は evidence の「リスク分類」に転記する
+   - Run `bash ~/.claude/skills/pr/scripts/classify-risk.sh <base_branch>` — yields `{"tier": ..., "reasons": [...]}`。tier と reasons は evidence の「リスク分類」に転記する
    - **low**: if the project defines lint / typecheck commands, run them and fix failures. No review needed.
    - **medium**: run the codex-review `security` perspective (follow the codex-review skill's detect→verify→apply→confirm steps for that one perspective). Also run the project's test suite if one exists.
    - **high**: run all 3 codex-review perspectives AND the project's test suite. Then do the explain-the-diff walkthrough (step 5).
@@ -86,7 +86,7 @@ Run each `gh` command as a bare invocation and substitute prior output literally
 6. Generate PR title and body:
    - **Title**: under 70 characters, summarizing the changes
    - **Body**: use the repo's PR template if `pr_template` is not null, otherwise the default template below. ALWAYS append the evidence section (below) at the end of the body.
-   - **Merge verdict** (evidence の「merge 判定」に書く): Run `bash "$HOME/.claude/skills/pr/scripts/merge-gate.sh" <base_branch>` — yields `{"verdict": "要確認|候補", "reasons": [...], "files": [...]}`
+   - **Merge verdict** (evidence の「merge 判定」に書く): Run `bash ~/.claude/skills/pr/scripts/merge-gate.sh <base_branch>` — yields `{"verdict": "要確認|候補", "reasons": [...], "files": [...]}`
      - `要確認` → `要確認 — <reasons> / <files>` と書く
      - `候補` → 次のどれかに当たれば要確認に上げて、当たった条件と読むべき箇所 (finding の file:line、未実施の検証の対象) を書く。diff には現れない事実なので、この判定は script ではなくここで行う。どれにも当たらなければ `no look merge 可` と書く
        - evidence の検証に `未実施` か FAIL がある

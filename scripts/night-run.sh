@@ -234,8 +234,8 @@ cat > "$run/CONDITIONS.md" <<EOF
 終了後にランナーが結果の置き場のファイルから行う。
 
 Bash の cwd は clone。\`cd\`・\`git -C\` を付けず、パイプや \`;\` \`&&\` でつながずに 1 コマンドずつ打つ。
-skill の手順にあるコマンドは、\`"\$HOME/..."\` のパスを含めて書かれた形のまま打つ (clone や設定の置き場のパスに書き換えない)。
-許可の一覧は先頭一致で照合され、外れたものは確認なしで拒否される。
+skill の手順にあるコマンドは、\`~/...\` のパスを含めて書かれた形のまま打つ (展開したパスや、clone・設定の置き場のパスに書き換えない)。
+許可の一覧は先頭一致で照合され、外れたものは確認なしで拒否される。\`\$HOME\` などの変数や \`\$(...)\` を含むコマンドは、一覧と同じ文字列でも外れる。
 EOF
 
 prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する"
@@ -303,6 +303,10 @@ for _ in $(seq 1 50); do
 done
 [[ "$relay_port" =~ ^[0-9]+$ ]] || die "中継が起動しない ($run/relay.log)"
 write_srt_settings "127.0.0.1:$relay_port"
+# Read の allow は symlink の先のパスにも当たらないと効かない。config/ の skills などの先は dotfiles の中で、
+# 場所がマシンごとに違うので claude-night/settings.json には書けない。$run は srt の中から書けない
+jq -n --arg d "$DOTFILES_DIR" '{permissions: {allow: ["Read(/\($d)/claude/**)", "Read(/\($d)/agents/**)"]}}' \
+  > "$run/claude-settings.json" || die "claude の追加の設定を作れない"
 
 started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 start_epoch="$(date +%s)"
@@ -321,6 +325,7 @@ env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="$
   INTEGRITY_HOME="$run/no-home" \
   NR_GITHUB_URL="$GITHUB_URL" NR_REPO="$repo" NR_CLONE="$run/clone" NR_OUT="$run/out" \
   NR_DEFAULT_BRANCH="$default_branch" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt" \
+  NR_CLAUDE_SETTINGS="$run/claude-settings.json" \
   "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \
   < /dev/null > "$run/stream.jsonl" 2> "$run/stderr.log" &
 srt_pid=$!
