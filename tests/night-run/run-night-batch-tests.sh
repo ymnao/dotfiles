@@ -169,7 +169,17 @@ case "$1 $2" in
         jq -c --rawfile r "$FIX/state/removed" '($r | split("\n") | map(select(. != "") | tonumber)) as $rm
           | map(select(.number as $n | $rm | index($n) | not))' "$FIX/issues.json"
         ;;
-      *) echo "gh stub: unknown api $path" >&2; exit 9 ;;
+      *)
+        # repos/<owner>/<repo> そのもの (repo の情報)
+        rest="${path#repos/*/}"
+        if [ "$rest" = "${rest#*/}" ] && [ "$rest" != "$path" ]; then
+          case "$*" in *"--jq .owner.type"*) ;; *) echo "gh stub: repo without --jq" >&2; exit 9 ;; esac
+          printf '%s\n' "${STUB_OWNER_TYPE:-User}"
+        else
+          echo "gh stub: unknown api $path" >&2
+          exit 9
+        fi
+        ;;
     esac
     ;;
   *) echo "gh stub: unknown $*" >&2; exit 9 ;;
@@ -345,6 +355,13 @@ run_batch
 check "author: 書き込み権限の無い作者の issue を飛ばす" ran "7 "
 check "author: 飛ばした issue を agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip,agent-ready"
 check "author: 理由をコメントする" contains "書き込み権限が無い" "$FIX/comment-6.md"
+
+new_case org-repo
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_OWNER_TYPE=Organization
+check "org-repo: 個人アカウントの repo でなければ着手しない" not test -e "$FIX/runs.log"
+check "org-repo: night.conf も読まない" not gh_called "contents/.claude/night.conf"
+check "org-repo: 理由をログに" contains "個人アカウントの repo でない" "$LOGF"
 
 new_case no-block
 add_issue 5 OWNER ''

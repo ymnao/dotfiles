@@ -9,7 +9,7 @@
 # 読む → 残った agent-wip の付け替え → 選定 → agent-wip を付けて night-run.sh → agent-wip を外す
 #
 # - 対象 repo: ~/.config/night-run/repos に 1 行 1 つ owner/repo (書式は night-run/repos.example)。
-#   .claude/night.conf が default branch に無い repo は飛ばす
+#   .claude/night.conf が default branch に無い repo と、個人アカウントの repo でないものは飛ばす
 # - 時間帯: NIGHT_WINDOW_START 時から NIGHT_WINDOW_END 時の前まで (ローカル時刻、既定 1〜6)。外なら何もしない。
 #   launchd はスリープ中に逃した起動を起床時に 1 回まとめて行う (man launchd.plist) ので、朝の作業中に
 #   枠を使わないように止める
@@ -266,7 +266,17 @@ pick_issue() {
 
 # 返り値: 0 = この repo を終えた / 2 = night-run.sh の exit 1 か 3 で夜を打ち切る / 3 = 時間帯を過ぎたので夜を終える
 process_repo() {
-  local repo="$1" n rc count stale processed=0
+  local repo="$1" n rc count stale processed=0 owner_type
+  # author_association の MEMBER / COLLABORATOR は、organization の repo では読み取りだけの人にも付く。
+  # 個人アカウントの repo なら、COLLABORATOR は書き込みができ MEMBER は付かないので、権限の目印に使える
+  if ! owner_type="$(ghb api "repos/$repo" --jq .owner.type 2> "$tmp/gh.err")"; then
+    log "$repo: repo の情報を取れないので飛ばす ($(tail -n 1 "$tmp/gh.err"))"
+    return 0
+  fi
+  if [[ "$owner_type" != User ]]; then
+    log "$repo: 個人アカウントの repo でない (${owner_type}) ので飛ばす (書き込み権限を author_association で判定できない)"
+    return 0
+  fi
   if ! ghb api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/.claude/night.conf" \
     > "$tmp/night.conf" 2> "$tmp/gh.err"; then
     log "$repo: .claude/night.conf を読めないので飛ばす ($(tail -n 1 "$tmp/gh.err"))"

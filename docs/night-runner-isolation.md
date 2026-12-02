@@ -280,7 +280,9 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 - repo 固有のレジストリを許可する置き場
 - issue の本文と題の作者の権限。外はコメントだけを書き込み権限で絞り、本文はそのまま渡す。第三者の issue は
   `agent-ready` が付いた後も作者が本文を編集できるので、選定で作者の権限を見る (#560 で `night-batch.sh` に実装。
-  加えて grill のブロックの指紋を `/grill-issue` のコメントと照合する)
+  加えて grill のブロックの指紋を `/grill-issue` のコメントと照合する)。権限は `author_association` で見るので、
+  organization の repo では読み取りだけのメンバーも `MEMBER` になり区別できない。`night-batch.sh` は個人アカウントの
+  repo だけを回る。`night-run.sh` を organization の repo に手で使うときは、コメントの絞り込みも同じ理由で効かない
 - `/private/tmp` の直下には、同じ user の他のディレクトリ (`cc-daemon-<uid>` など) があり、`denyRead` に入っていない。
   `/tmp` を丸ごと塞げるかは、中の道具が使う一時ファイルの置き場と合わせて決める
 - hook は `srt` の中で動くので、sandbox の外へ出ることを前提にした
