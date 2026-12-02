@@ -46,13 +46,16 @@ mk_bin "$b/one" jq
 mk_bin "$b/one" gh
 mk_bin "$b/two" git
 mk_bin "$b/three" node
-# claude は置かない
-got="$(PATH="$b/three:$b/one:$b/two" NIGHT_PLIST_SYSTEM_PATH=/sys1:/sys2 night_plist_path 2> "$WORKDIR/path.err")"
-check "path: 重複なく並べ、システムの PATH で終える" test "$got" = "$b/one:$b/two:$b/three:/sys1:/sys2"
+mk_bin "$b/four" node
+# claude は置かない。node は three と four の両方に置き、元の順で先の three が勝つことを見る
+got="$(PATH="$b/three:rel:$b/one:$b/four:$b/three:$b/two:/sys2" NIGHT_PLIST_SYSTEM_PATH=/sys1:/sys2 night_plist_path 2> "$WORKDIR/path.err")"
+check "path: 元の順のまま、相対と重複を除き、システムの PATH を足す" test "$got" = "$b/three:$b/one:$b/four:$b/two:/sys2:/sys1"
 check "path: 無いコマンドを stderr に出す" test "$(cat "$WORKDIR/path.err")" = "night-plist: claude が PATH に無い"
 
-# 展開と配置は plutil (macOS) で行う。Linux の CI では飛ばし、macOS の CI で通す
-if ! command -v plutil >/dev/null; then
+# 展開と配置は plutil (macOS) で行う。Linux の CI では飛ばす
+if [ "$(uname -s)" = Darwin ] && ! command -v plutil >/dev/null; then
+  check "macOS なのに plutil が無い" false
+elif ! command -v plutil >/dev/null; then
   printf 'SKIP: 展開と配置 (plutil が無い)\n'
 else
   get() { plutil -extract "$2" raw -o - "$1"; }

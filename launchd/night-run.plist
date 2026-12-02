@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   夜間ランナーの LaunchAgent のテンプレート。空の文字列と ProgramArguments の 2 つ目は scripts/lib/night-plist.sh が埋める。
-  Why not symlink: launchd.plist は ~ も $HOME も展開しないので user 名入りのパスを repo に書くことになり、
+  Why not symlink: man launchd.plist に ~ や $HOME を展開する記述が無く、user 名入りのパスを repo に書くことになり、
   symlink だと repo のこのファイルの編集が make link を待たずに無人の実行へ効く
 -->
 <plist version="1.0">
