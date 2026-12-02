@@ -92,7 +92,7 @@ take_lock() {
   printf '%s\n' "$$" > "$LOCK/pid"
 }
 if ! take_lock; then
-  log "ロック中なので何もしない ($LOCK。前の回が動いていないなら消す)"
+  log "ロック中なので何もしない (${LOCK}。前の回が動いていないなら消す)"
   exit 0
 fi
 trap 'rm -rf "$LOCK"' EXIT
