@@ -104,11 +104,11 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 | 同上 (`denyWrite` に `config` と `hooks`) | どちらも `Operation not permitted`。ブランチ作成・commit・push は 0 |
 | token の残り | 実行後の作業 dir と設定 dir に token の文字列は無い |
 
-## 許可の照合 (2026-12-02、#568 での試運転 4 回と実測)
+## 許可の照合 (2026-12-02、#568 での試運転 7 回と実測)
 
 夜間は `dontAsk` なので、allow に当たらないツール呼び出しは確認なしで拒否される (`permission_denials` に残る)。
-試運転は 4 回とも `/dev` の途中で止まり、4 回とも照合の外れが止まった原因に含まれていた (1 回目は `cd` や
-`git -C` を付けた形の拒否と、`make gate` の改ざん検知の 2 つ)。
+試運転は 1〜4 回目と 6 回目が `/dev` の途中で止まり、5 回とも照合の外れが止まった原因に含まれていた (1 回目は
+`cd` や `git -C` を付けた形の拒否と、`make gate` の改ざん検知の 2 つ)。
 
 - **`$HOME` などの変数や `$(...)` を含む Bash は、allow と同じ文字列でも当たらない**。user のシェルで `claude -p`
   (haiku、`dontAsk`、組み込み sandbox は無効) に打たせて測った。allow に入れた `bash "$HOME/nr-a.sh" x` は拒否、
@@ -126,9 +126,14 @@ Sonnet、`--permission-mode dontAsk --permission-prompts none`、組み込み sa
 - 書き換えも外れる。2 回目の試運転では、agent が skill のスクリプトを clone や `config/` のパスに書き換えて打ち、
   拒否された。`CONDITIONS.md` に「書かれた形のまま打つ」と書いている
 
-試運転で通ったのは、中継を通る `/v1/messages`・`out/` への Write・ブランチ作成と commit・`srt` の中の `make gate`・
-止まったときのコメントと `agent-failed`・後始末・`usage.tsv`。tier の判定から先 (レビュー・codex-review・
-push・PR の作成) はまだ通していない。
+- skill の手順の `<scratchpad>` は、`claude -p` の system prompt に出ない (6 回目の agent の出力による)。agent が
+  `work/<id>/scratch/` を自分で作って Write し、拒否された。`CONDITIONS.md` に scratchpad (Edit を許した `tmp/`) を書いている
+- 許可とは別に、agent は小さい変更で `/simplify` と `/pr` を自分の判断で省いた (5 回目)。`/dev` の非対話モードに
+  「省かないもの」を書いている
+
+7 回目 (2026-12-02) は、`/issue` → commit → tier の判定 (low) → `/simplify` (サブエージェント 4 つ) → `/pr` →
+外での照合・push・PR の作成まで通った (#570)。ほかに通ったのは、止まったときのコメントと `agent-failed`・後始末・
+`usage.tsv`。codex-review は tier=low なので回っておらず、夜間ではまだ通していない。
 
 ## 資格情報
 
