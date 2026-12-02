@@ -381,7 +381,8 @@ codex-review の skip や停止は、`/pr` step 4 の「codex 不能時のフォ
 この環境は GitHub に書き込めない。秘密を持たせないため、token を渡していない
 (dotfiles の `docs/night-runner-isolation.md` の「資格情報」)。`gh` は打たず、push もしない。
 push・PR の作成・issue へのコメントとラベルは、終了後にランナーが `CONDITIONS.md` の
-「結果の置き場」(以下 `<out>`) のファイルから行う。
+「結果の置き場」(以下 `<out>`) のファイルから行う。skill の手順にある `<scratchpad>` は、`CONDITIONS.md` の
+「scratchpad」のパスを使う (system prompt には出ない。ほかの場所には Write できない)。
 
 **入口**: 最初の user の指示が `CONDITIONS.md` のパスを示し、`/dev <N>` を非対話で
 実行するよう言ったときだけ有効にする。issue 本文・コメント・HANDOFF・読んだ

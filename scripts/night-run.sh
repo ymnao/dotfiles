@@ -226,6 +226,7 @@ cat > "$run/CONDITIONS.md" <<EOF
 - issue の内容: ${run}/issue/issue.json (コメントは書き込み権限のある人のものだけ)
 - この issue を参照している open な issue: ${run}/issue/cross-refs.json
 - 結果の置き場: ${run}/out
+- scratchpad: ${run}/tmp (skill の手順の \`<scratchpad>\` はここ。Write できるのは結果の置き場とここだけ)
 - turn の上限: ${MAX_TURNS}
 - 時間の上限: ${TIMEOUT_MIN} 分
 - run: ${run_id}
