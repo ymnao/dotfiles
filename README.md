@@ -8,7 +8,7 @@
 
 ```bash
 # 開発ディレクトリにリポジトリをクローン
-git clone https://github.com/YOUR_USERNAME/dotfiles.git ~/development/important/dotfiles
+git clone https://github.com/ymnao/dotfiles.git ~/development/important/dotfiles
 cd ~/development/important/dotfiles
 
 # 自動セットアップ（Homebrew、パッケージインストール、シンボリックリンク作成）
@@ -44,7 +44,7 @@ brew bundle install
 
 ```powershell
 # 1. リポジトリをクローン
-git clone https://github.com/YOUR_USERNAME/dotfiles.git $env:USERPROFILE\development\important\dotfiles
+git clone https://github.com/ymnao/dotfiles.git $env:USERPROFILE\development\important\dotfiles
 
 # 2. 自動セットアップ（管理者PowerShellで実行）
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\development\important\dotfiles\scripts\install.ps1"
