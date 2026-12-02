@@ -3,7 +3,8 @@
 # night-batch.sh が issue を選ぶときの判定 (tests/night-run/run-night-batch-tests.sh も source する)。
 # issue と PR の JSON は GitHub の REST API の形 (author_association など snake_case) を受け取る
 
-NS_PRIVILEGED='["OWNER", "MEMBER", "COLLABORATOR"]'
+# shellcheck source=scripts/lib/night-common.sh
+. "$(dirname "${BASH_SOURCE[0]}")/night-common.sh"
 
 # ns_parse_conf <file>: .claude/night.conf を読み、NIGHT_MAX_OPEN_AGENT_PRS / NIGHT_MAX_ISSUES / NIGHT_MAX_TURNS /
 # NIGHT_ISSUE_TIMEOUT_MIN / NIGHT_HOT_FILES の値をこの順に | 区切りの 1 行で出す (書いていない値は既定、
@@ -83,7 +84,7 @@ ns_block_fingerprint() {
 
 # ns_comment_fingerprint <comments.json>: 書き込み権限のある人の最新の指紋コメントの値を出す
 ns_comment_fingerprint() {
-  jq -r --argjson priv "$NS_PRIVILEGED" '[.[] | select(.author_association as $a | $priv | index($a))
+  jq -r --argjson priv "$(nc_privileged_json)" '[.[] | select(.author_association as $a | $priv | index($a))
     | .body // "" | capture("<!-- grill-issue:fingerprint (?<f>\\[[0-9]+,[0-9]+\\]) -->") | .f] | last // empty' "$1"
 }
 
@@ -108,9 +109,8 @@ ns_glob_regex() {
     case "$c" in
       '*')
         out+='.*'
-        rest="${g:i}"
         # **/ は 0 段以上のディレクトリ。/ ごと .* に含める
-        if [[ "${rest:0:3}" == '**/' ]]; then
+        if [[ "${g:i:3}" == '**/' ]]; then
           i=$((i + 2))
         fi
         ;;
@@ -138,6 +138,13 @@ ns_glob_match() {
   local LC_ALL=C re
   re="$(ns_glob_regex "$1")"
   [[ "$2" =~ $re ]]
+}
+
+# ns_glob_first <glob> <パスの一覧のファイル>: glob に当たる最初のパスを出す。無ければ 1
+ns_glob_first() {
+  local LC_ALL=C re
+  re="$(ns_glob_regex "$1")"
+  grep -E -m 1 -e "$re" -- "$2"
 }
 
 # ns_globs_overlap <glob> <glob>: 2 つの glob が同じファイルに当たりうるか。片方をパスとみなしてもう片方で照合する近似

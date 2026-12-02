@@ -56,11 +56,12 @@ die() {
   exit 1
 }
 
-# Why not 素の [[ =~ ]]: 範囲 [A-Za-z] は UTF-8 ロケールで ASCII 以外の文字にも当たりうる
+# shellcheck source=scripts/lib/night-common.sh
+. "$SCRIPT_DIR/lib/night-common.sh"
+
 valid_args() {
   local LC_ALL=C
-  # repo 名は . 始まり (.github) を許すので、. と .. だけを別に弾く (URL とパスの両方に入るため)
-  [[ "$1" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ && "${1#*/}" != "." && "${1#*/}" != ".." && "$2" =~ ^[0-9]+$ ]]
+  nc_valid_repo "$1" && [[ "$2" =~ ^[0-9]+$ ]]
 }
 
 # default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
@@ -186,17 +187,17 @@ valid_branch "$default_branch" || die "default branch の名前を扱えない: 
 GH_TOKEN="$gh_token" gh issue view "$issue" --repo "$repo" \
   --json number,title,body,labels,state,url,comments > "$run/issue/raw.json" \
   || die "gh issue view が失敗した"
-jq '{number, title, body, state, url, labels: [.labels[].name],
-     comments: [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+jq --argjson priv "$(nc_privileged_json)" '{number, title, body, state, url, labels: [.labels[].name],
+     comments: [.comments[] | select(.authorAssociation as $a | $priv | index($a))
        | {author: .author.login, createdAt, body}]}' "$run/issue/raw.json" > "$run/issue/issue.json" \
   || die "issue を読めない"
 [[ "$(jq -r .state "$run/issue/issue.json")" == "OPEN" ]] || die "issue が open でない: ${repo}#${issue}"
 # この issue を参照している open な issue のうち、同じ repo で書き込み権限のある人が書いたもの (/dev の step 1)
 GH_TOKEN="$gh_token" gh api "repos/$repo/issues/$issue/timeline" --paginate > "$run/issue/timeline-raw.json" \
   || die "issue の timeline を取れない"
-jq -s --arg repo "$repo" 'add // [] | [.[] | select(.event == "cross-referenced" and .source.issue.state == "open"
+jq -s --arg repo "$repo" --argjson priv "$(nc_privileged_json)" 'add // [] | [.[] | select(.event == "cross-referenced" and .source.issue.state == "open"
     and .source.issue.pull_request == null and .source.issue.repository.full_name == $repo
-    and (.source.issue.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))
+    and (.source.issue.author_association as $a | $priv | index($a)))
   | .source.issue | {url: .html_url, title, body}]' "$run/issue/timeline-raw.json" > "$run/issue/cross-refs.json" \
   || die "issue の timeline を読めない"
 rm -f "$run/issue/raw.json" "$run/issue/timeline-raw.json"
@@ -263,7 +264,7 @@ finalize() {
     copy_failed=1
     printf 'night-run: 実行ディレクトリを移せなかった。その場で消す: %s\n' "$work" >&2
   fi
-  local d f rel src="$run/config/projects"
+  local f rel src="$run/config/projects"
   if [[ -d "$src" && ! -L "$src" ]]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$src/"}"
@@ -286,11 +287,7 @@ finalize() {
       printf 'night-run: 結果を写せなかった: %s\n' "$f" >&2
     fi
   done
-  for d in clone tmp config out; do
-    [[ -e "$run/$d" || -L "$run/$d" ]] || continue
-    [[ -L "$run/$d" ]] || chmod -R u+rwx "$run/$d" 2>/dev/null || true
-    rm -rf "${run:?}/$d" || printf 'night-run: %s を消せなかった: %s\n' "$d" "$run/$d" >&2
-  done
+  nc_scrub_run_dir "$run" || true
 }
 trap finalize EXIT
 

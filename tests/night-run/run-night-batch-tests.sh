@@ -55,6 +55,9 @@ check "glob: [...] は 1 字" ns_glob_match '[ab].txt' a.txt
 check "glob: 字どおりのパス" ns_glob_match 'Makefile' Makefile
 check "glob: 前方一致にしない" not ns_glob_match 'Makefile' Makefile.local
 check "glob: ( や $ を字どおりに扱う" ns_glob_match 'a(b)$.txt' 'a(b)$.txt'
+printf 'docs/a.md\nscripts/lib/x.sh\n' > "$WORKDIR/paths"
+check "glob-first: 当たる最初のパスを出す" eq "$(ns_glob_first 'scripts/**' "$WORKDIR/paths")" scripts/lib/x.sh
+check "glob-first: 当たらなければ 1" not ns_glob_first 'src/**' "$WORKDIR/paths"
 check "overlap: 広い glob と具体的な glob" ns_globs_overlap 'src/**' 'src/schema/*.sql'
 check "overlap: **/ の 0 段" ns_globs_overlap 'pnpm-lock.yaml' '**/pnpm-lock.yaml'
 check "overlap: 別のディレクトリは重ならない" not ns_globs_overlap 'docs/**' 'scripts/*.sh'
@@ -186,7 +189,15 @@ run_batch() {
     NIGHT_NOW_HOUR="${HOUR:-2}" "$@" bash "$TARGET" > "$C/out" 2> "$C/err" || RC=$?
   LOGF="$C/home/.local/state/night-run/latest.log"
 }
-ran() { [ "$(cat "$FIX/runs.log" 2>/dev/null | cut -d' ' -f2 | tr '\n' ' ')" = "$1" ]; }
+ran() { [ "$(cut -d' ' -f2 < "$FIX/runs.log" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
+# 終わったプロセスの pid (死んだ回のロックと runner.pid に使う)
+dead_pid() {
+  local p
+  sleep 0 &
+  p=$!
+  wait "$p"
+  printf '%s\n' "$p"
+}
 gh_called() { contains "$1" "$FIX/gh.log"; }
 
 # --- 2. 起動の判定 ---
@@ -210,10 +221,7 @@ check "lock-busy: 他の回のロックを消さない" eq "$(cat "$C/home/.loca
 new_case lock-stale
 add_issue 5 OWNER 'docs/**'
 mkdir -p "$C/home/.local/state/night-run/lock"
-sleep 0 &
-dead=$!
-wait "$dead"
-printf '%s\n' "$dead" > "$C/home/.local/state/night-run/lock/pid"
+dead_pid > "$C/home/.local/state/night-run/lock/pid"
 run_batch
 check "lock-stale: 取り直して着手する" ran "5 "
 check "lock-stale: 終わったらロックを消す" absent "$C/home/.local/state/night-run/lock"
@@ -228,8 +236,8 @@ run_batch
 check "pr: exit 0" eq "$RC" 0
 check "pr: 番号の小さい順に 1 件だけ" ran "5 "
 check "pr: conf の上限を night-run.sh に渡す" contains "ymnao/example 5 turns=30 timeout=45" "$FIX/runs.log"
-check "pr: 着手時に agent-wip" gh_called "issue edit 5 --repo ymnao/example --add-label agent-wip"
-check "pr: 終了後に agent-wip と agent-ready を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip,agent-ready"
+check "pr: 着手時に agent-ready を agent-wip に替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-wip --remove-label agent-ready"
+check "pr: 終了後に agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
 check "pr: agent-pr のラベルが無ければ作る" gh_called "label create agent-pr --repo ymnao/example"
 check "pr: night-run.sh の出力をログに残す" contains "night-run stub 5" "$LOGF"
 check "pr: night.conf は default branch から読む" gh_called "repos/ymnao/example/contents/.claude/night.conf"
@@ -329,7 +337,7 @@ W="$C/home/.local/state/night-run/work"
 mkdir -p "$W/dead/clone/.git" "$W/dead/out" "$W/live/clone"
 printf 'keep\n' > "$W/dead/CONDITIONS.md"
 chmod 000 "$W/dead/clone/.git"
-printf '%s\n' "$dead" > "$W/dead/runner.pid"
+dead_pid > "$W/dead/runner.pid"
 printf '%s\n' "$$" > "$W/live/runner.pid"
 run_batch
 R="$C/home/.local/state/night-run/runs"
@@ -365,7 +373,7 @@ new_case run-stopped
 add_issue 5 OWNER 'docs/**'
 run_batch STUB_RUN_RC=2
 check "run-stopped: exit 0" eq "$RC" 0
-check "run-stopped: agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip,agent-ready"
+check "run-stopped: agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
 check "run-stopped: night-run.sh が付けた印に重ねてコメントしない" not gh_called "issue comment 5"
 
 new_case bad-repo
