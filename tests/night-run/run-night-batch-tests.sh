@@ -91,8 +91,6 @@ conf_out() {
 check "conf: 既定値" eq "$(conf_out '# c\n\n')" '1|1|||'
 check "conf: 値と CRLF" eq "$(conf_out 'NIGHT_MAX_ISSUES=3\r\nNIGHT_MAX_TURNS=050\nNIGHT_HOT_FILES=pnpm-lock.yaml **/schema.sql\n')" \
   '1|3|50||pnpm-lock.yaml **/schema.sql'
-check "conf: 空白だけの HOT_FILES は空" eq "$(conf_out 'NIGHT_HOT_FILES=  \n')" '1|1|||'
-check "conf: HOT_FILES の前後の空白を落とす" eq "$(conf_out 'NIGHT_HOT_FILES= a  b \n')" '1|1|||a  b'
 check "conf: 知らない KEY は拒否" not conf_out 'NIGHT_FOO=1\n'
 check "conf: 整数でない値は拒否" not conf_out 'NIGHT_MAX_ISSUES=a[1]\n'
 check "conf: KEY=VALUE でない行は拒否" not conf_out 'export NIGHT_MAX_ISSUES=1\n'
@@ -192,6 +190,7 @@ if [ "$rc" = 0 ] || [ -n "${STUB_RUN_PR:-}" ]; then
   jq --argjson n "$2" '. + [{number: (100 + $n), files: [{path: "pr/\($n).txt"}], closingIssuesReferences: [{number: $n}]}]' \
     "$FIX/state/prs.json" > "$FIX/state/prs.tmp" && mv "$FIX/state/prs.tmp" "$FIX/state/prs.json"
 fi
+[ -z "${STUB_RUN_BREAK_PRS:-}" ] || printf 'not json\n' > "$FIX/state/prs.json"
 printf 'night-run stub %s\n' "$2"
 exit "$rc"
 EOF
@@ -459,6 +458,12 @@ run_batch STUB_RUN_RC=1 STUB_RUN_PR=1
 check "run-fail-pr: exit 1" eq "$RC" 1
 check "run-fail-pr: PR があれば agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
 check "run-fail-pr: PR があれば agent-ready に戻さない" not gh_called "--add-label agent-ready"
+
+new_case run-fail-unknown
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_RUN_RC=1 STUB_RUN_BREAK_PRS=1
+check "run-fail-unknown: PR の有無を読めなければ agent-ready に戻さない" not gh_called "--add-label agent-ready"
+check "run-fail-unknown: agent-wip も外さない" not gh_called "--remove-label agent-wip"
 
 new_case stdin
 printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"

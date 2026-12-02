@@ -15,5 +15,6 @@ NIGHT_MAX_ISSUES=1
 #NIGHT_ISSUE_TIMEOUT_MIN=120
 
 # 1 晩に 1 件しか触らせないファイル (空白区切りの glob)。ロックファイルやスキーマのように、
-# 2 本の PR が同時に変えると衝突しやすいもの
-#NIGHT_HOT_FILES=pnpm-lock.yaml **/schema.sql
+# 2 本の PR が同時に変えると衝突しやすいもの。重なりは最初のワイルドカードより前の固定部分で見るので、
+# 先頭がワイルドカードの glob (**/schema.sql など) はすべての issue に当たる。パスで書く
+#NIGHT_HOT_FILES=pnpm-lock.yaml db/schema.sql

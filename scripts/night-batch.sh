@@ -67,9 +67,11 @@ log() {
   printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$LOG" >&2
 }
 
-hour="${NIGHT_NOW_HOUR:-$(date +%H)}"
-if ! ns_in_window "$hour" "$WINDOW_START" "$WINDOW_END"; then
-  log "時間帯 (${WINDOW_START}〜${WINDOW_END} 時) の外 (${hour} 時) なので何もしない"
+in_window() {
+  ns_in_window "${NIGHT_NOW_HOUR:-$(date +%H)}" "$WINDOW_START" "$WINDOW_END"
+}
+if ! in_window; then
+  log "時間帯 (${WINDOW_START}〜${WINDOW_END} 時) の外なので何もしない"
   exit 0
 fi
 
@@ -86,8 +88,9 @@ started_of() {
 take_lock() {
   local pid started
   if ! mkdir "$LOCK" 2>/dev/null; then
-    pid="$(sed -n 1p "$LOCK/pid" 2>/dev/null || true)"
-    started="$(sed -n 2p "$LOCK/pid" 2>/dev/null || true)"
+    pid=""
+    started=""
+    { read -r pid && read -r started; } < "$LOCK/pid" 2>/dev/null || true
     [[ "$pid" =~ ^[0-9]+$ ]] || return 1
     if kill -0 "$pid" 2>/dev/null && [[ "$(started_of "$pid")" == "$started" ]]; then
       return 1
@@ -149,6 +152,18 @@ release_failed() {
     || log "$1#$2 のラベルを付け替えられなかった"
 }
 
+# reject_issue <repo> <issue> <理由>: release_failed し、今夜はもう扱わない
+reject_issue() {
+  log "$1#$2: $3"
+  release_failed "$1" "$2" "$3"
+  done_list="$done_list $2"
+}
+
+# has_closing_pr <issue>: $tmp/prs.json に、その issue を閉じる PR があれば 0、無ければ 1、読めなければそれ以外
+has_closing_pr() {
+  jq -e --argjson n "$1" 'any(.[].closingIssuesReferences[]?; .number == $n)' "$tmp/prs.json" >/dev/null
+}
+
 # is_hot <allowed.txt>: 触ってよいファイルのどれかが NIGHT_HOT_FILES のどれかと重なりうるか
 is_hot() {
   local g h hots=()
@@ -191,16 +206,12 @@ pick_issue() {
     case " $done_list " in *" $n "*) continue ;; esac
     a="$(jq -r .author_association "$cand")" || continue
     if ! nc_is_privileged "$a"; then
-      log "$repo#$n: 本文の作者に書き込み権限が無い (${a})"
-      release_failed "$repo" "$n" "本文の作者に書き込み権限が無い。夜間ランナーは書き込み権限のある人が作った issue だけを扱う"
-      done_list="$done_list $n"
+      reject_issue "$repo" "$n" "本文の作者に書き込み権限が無い (${a})。夜間ランナーは書き込み権限のある人が作った issue だけを扱う"
       continue
     fi
     if ! ns_block "$cand" > "$tmp/block.md" || ! ns_allowed_files "$tmp/block.md" > "$tmp/allowed.txt" \
       || [[ ! -s "$tmp/allowed.txt" ]]; then
-      log "$repo#$n: grill のブロックに触ってよいファイルが無い"
-      release_failed "$repo" "$n" "grill のブロック (触ってよいファイル) が無い。/grill-issue で詰めてから agent-ready にする"
-      done_list="$done_list $n"
+      reject_issue "$repo" "$n" "grill のブロック (触ってよいファイル) が無い。/grill-issue で詰めてから agent-ready にする"
       continue
     fi
     hit=""
@@ -236,9 +247,7 @@ pick_issue() {
     fp_body="$(ns_block_fingerprint "$cand")" || fp_body=""
     fp_comment="$(ns_comment_fingerprint "$tmp/comments.json")" || fp_comment=""
     if [[ -z "$fp_body" || "$fp_body" != "$fp_comment" ]]; then
-      log "$repo#$n: grill のブロックの指紋が一致しない (本文 ${fp_body:-なし} / コメント ${fp_comment:-なし})"
-      release_failed "$repo" "$n" "grill のブロックが、/grill-issue が指紋を残した時点から変わっている (または指紋のコメントが無い)。/grill-issue でやり直す"
-      done_list="$done_list $n"
+      reject_issue "$repo" "$n" "grill のブロックの指紋が一致しない (本文 ${fp_body:-なし} / コメント ${fp_comment:-なし})。/grill-issue が指紋を残した時点から変わっているか、指紋のコメントが無いので、/grill-issue でやり直す"
       continue
     fi
     picked="$n"
@@ -289,8 +298,8 @@ process_repo() {
   while IFS= read -r stale; do
     [[ "$stale" =~ ^[0-9]+$ ]] || continue
     rc=0
-    jq -e --argjson n "$stale" 'any(.[].closingIssuesReferences[]?; .number == $n)' "$tmp/prs.json" >/dev/null || rc=$?
-    # jq -e は偽で 1、読めないときはそれ以外。読めないときは付け替えない
+    has_closing_pr "$stale" || rc=$?
+    # 読めないときは付け替えない
     [[ "$rc" == 1 ]] || continue
     log "$repo#$stale: agent-wip のまま閉じる先の PR が無いので agent-failed に付け替える"
     release_failed "$repo" "$stale" "前の夜間ランナーが途中で終わり、agent-wip が残っていた (閉じる先の PR は無い)"
@@ -299,14 +308,16 @@ process_repo() {
   done_list=""
   hot_used=0
   while [[ "$processed" -lt "$CONF_MAX_ISSUES" ]]; do
-    # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、2 件目からは朝にかかりうる
-    if ! ns_in_window "${NIGHT_NOW_HOUR:-$(date +%H)}" "$WINDOW_START" "$WINDOW_END"; then
-      log "$repo: 時間帯を過ぎたので今夜は終える"
-      return 0
-    fi
-    if [[ "$processed" -gt 0 ]] && ! fetch_prs; then
-      log "$repo: agent-pr の PR を取れないので今夜は終える"
-      return 0
+    if [[ "$processed" -gt 0 ]]; then
+      # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、2 件目からは朝にかかりうる
+      if ! in_window; then
+        log "$repo: 時間帯を過ぎたので今夜は終える"
+        return 0
+      fi
+      if ! fetch_prs; then
+        log "$repo: agent-pr の PR を取れないので今夜は終える"
+        return 0
+      fi
     fi
     count="$(jq 'length' "$tmp/prs.json")" || count=""
     if [[ ! "$count" =~ ^[0-9]+$ ]]; then
@@ -357,10 +368,13 @@ process_repo() {
         # ないので agent-ready に戻し、同じ不備で次の issue まで落とさないよう夜を打ち切る
         # PR を作った後に落ちた回は、戻すと同じ issue をもう一度拾うので agent-wip を外すだけにする
         log "$repo#$n: night-run.sh exit $rc (起動できなかったか、印を付けられなかった)。今夜は打ち切る"
-        if fetch_prs && jq -e --argjson n "$n" 'any(.[].closingIssuesReferences[]?; .number == $n)' \
-          "$tmp/prs.json" >/dev/null; then
+        rc=0
+        if fetch_prs; then has_closing_pr "$n" || rc=$?; else rc=3; fi
+        if [[ "$rc" == 0 ]]; then
           ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
             || log "$repo#$n: agent-wip を外せなかった"
+        elif [[ "$rc" != 1 ]]; then
+          log "$repo#$n: PR の有無を確かめられないので agent-wip のまま残す (次の晩に付け替える)"
         elif ghb issue edit "$n" --repo "$repo" --add-label agent-ready >/dev/null \
           && ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null; then
           log "$repo#$n: agent-ready に戻した"

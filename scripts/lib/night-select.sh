@@ -45,9 +45,7 @@ ns_parse_conf() {
           printf 'night.conf %d 行目: NIGHT_HOT_FILES に使えない字がある (引用符は書かない)\n' "$n" >&2
           return 1
         fi
-        # 空白だけの値は空にそろえる (読み手の read -a が空の配列になる)
-        val="${val#"${val%%[! ]*}"}"
-        hot_files="${val%"${val##*[! ]}"}"
+        hot_files="$val"
         ;;
       *)
         printf 'night.conf %d 行目: 知らない KEY: %s\n' "$n" "$key" >&2
@@ -167,6 +165,7 @@ ns_glob_first() {
 
 # ns_globs_overlap <glob> <glob>: 2 つの glob が同じファイルに当たりうるか。最初のワイルドカード (* ? [ \) より前の
 # 固定部分の一方が他方の前方一致なら重なりうるとする。ワイルドカードの後ろを見ないので、広めにしかずれない
+# (先頭がワイルドカードの glob は、どの glob とも重なる)
 ns_globs_overlap() {
   local a="${1%%[*?[\\]*}" b="${2%%[*?[\\]*}"
   [[ -z "$a" || -z "$b" || "${a#"$b"}" != "$a" || "${b#"$a"}" != "$b" ]]
