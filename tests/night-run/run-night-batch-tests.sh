@@ -150,6 +150,7 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cp "$2" "$FIX/comment-$n.md"; shift; done
     ;;
   "issue edit")
+    case "$*" in *"--add-label agent-failed"*) [ -z "${STUB_FAIL_RELEASE:-}" ] || exit 1 ;; esac
     case "$*" in *--remove-label*agent-ready*) printf '%s\n' "$3" >> "$FIX/state/removed" ;; esac
     ;;
   api\ *)
@@ -387,6 +388,16 @@ run_batch
 check "fingerprint: 一致しない issue に着手せず、次へ進む" ran "6 "
 check "fingerprint: agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip,agent-ready"
 check "fingerprint: 理由をコメントする" gh_called "issue comment 5 --repo ymnao/example"
+
+new_case fingerprint-release-fails
+printf 'NIGHT_MAX_ISSUES=2\nNIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
+add_issue 5 OWNER 'docs/**' broken
+add_issue 6 OWNER 'docs/**'
+add_issue 7 OWNER 'src/**'
+run_batch STUB_FAIL_RELEASE=1
+check "fingerprint-release-fails: 付け替えに失敗しても次の周で同じ issue にコメントし直さない" \
+  eq "$(grep -c '^issue comment 5 ' "$FIX/gh.log")" 1
+check "fingerprint-release-fails: 残りの候補へ進む" ran "6 7 "
 
 new_case fingerprint-third
 add_issue 5 OWNER 'docs/**'
