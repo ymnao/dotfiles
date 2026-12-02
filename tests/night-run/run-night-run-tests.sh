@@ -92,6 +92,7 @@ for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BA
   GIT_TERMINAL_PROMPT TMPDIR ANTHROPIC_API_KEY NR_OUT NR_DEFAULT_BRANCH INTEGRITY_HOME; do
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
+if [ -e "${INTEGRITY_HOME:-}" ]; then echo present; else echo absent; fi > "$STUB_LOG/integrity-home"
 for name in settings.json CLAUDE.md hooks skills rules agents; do
   printf '%s=%s\n' "$name" "$(readlink "$CLAUDE_CONFIG_DIR/$name")"
 done > "$STUB_LOG/srt-links"
@@ -382,7 +383,7 @@ check "pr: claude に追加の設定を渡す" eq "$(arg_after --settings "$C/lo
 check "pr: 追加の設定は symlink の先の dotfiles の claude/ と agents/ の Read だけを許す" \
   eq "$(jq -c '.' "$RUN/claude-settings.json")" \
   "{\"permissions\":{\"allow\":[\"Read(/$(cd "$REPO_ROOT" && pwd -P)/claude/**)\",\"Read(/$(cd "$REPO_ROOT" && pwd -P)/agents/**)\"]}}"
-check "pr: srt の中で改ざん検知を SKIP させるパスは無い" test ! -e "$WORK/no-home"
+check "pr: srt を起動した時点で、改ざん検知を SKIP させるパスは無い" eq "$(cat "$C/log/integrity-home")" absent
 check "pr: プロンプトは CONDITIONS.md と /dev 42 の非対話" \
   eq "$(tail -n 1 "$C/log/claude-args")" "$WORK/CONDITIONS.md を読み、/dev 42 を非対話で実行する"
 check "pr: claude に dontAsk を渡す" eq "$(arg_after --permission-mode "$C/log/claude-args")" dontAsk
