@@ -401,6 +401,12 @@ push・PR の作成・issue へのコメントとラベルは、終了後にラ�
 - `/issue` step 4 と `/pr` step 1 の default branch: 「default branch」の値
 - step 1a の backlog の煙探知は行わない (`gh issue list` が届かない)
 
+**`/issue` step 8・9 のブランチ名の渡し方**: `"$(cat …)"` の形はコマンド置換を含むので、
+夜間の許可の一覧を通らない。step 7 の 2 つの検査 (`awk` と NUL の `wc -c`) がどちらも通ったら、
+`branch-name.txt` を Read し、その名前を `git rev-parse --verify <名前>` と `git checkout -b <名前>` に
+直接書いて打つ。検査を通った名前は英小文字・数字・`/._#-` だけで、shell のメタ文字を含まない。
+Read した名前と違う文字列は打たない。検査のどちらかが通らなければ止め方で終える。
+
 **`/pr` の進め方**: step 5c の push はしない。`/pr` は step 1 (gather-branch-info まで)・3・4・6 を行い、
 step 2・2a・7・8 は行わない。step 6 の `## 追跡先` の open 合計は「未計測 (非対話。GitHub に
 届かない)」と書く。merge 判定は、`merge-gate.sh` の結果にかかわらず `要確認 — open PR との
