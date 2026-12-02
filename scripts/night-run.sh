@@ -254,7 +254,7 @@ copy_failed=0
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
-  if [[ ! -e "$final" ]] && mv "$work" "$final"; then
+  if mv "$work" "$final"; then
     run="$final"
   else
     # 移せないと、中から書けるままの out/ から写すことになるので、何も公開しない
