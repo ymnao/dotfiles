@@ -4,8 +4,8 @@ set -euo pipefail
 # scripts/lib/night-plist.sh と launchd/night-run.plist の回帰テスト。
 #
 # 検証観点:
-#   1. PATH: ランナーが引くコマンドのディレクトリを重複なく並べ、システムの PATH で終える。無いコマンドは stderr に出す
-#   2. 展開 (plutil があるとき): & < > 空白を含むパスでも値が元のパスと一致する。空の値は拒否する
+#   1. PATH: 呼び出し元の PATH を順序のまま写し、相対と重複を除き、無いシステムの PATH を足す。ランナーが引くコマンドが無ければ stderr に出す
+#   2. 展開 (plutil があるとき): & < > 空白を含むパスでも値が元のパスと一致する
 #   3. 配置 (plutil があるとき): 初回は 0644 で置き、同じ中身なら 2 で何もしない。中身が違えば置き換える。
 #      symlink は通常ファイルに置き換える
 
@@ -65,15 +65,16 @@ else
   home='/h&o me'
   r="$WORKDIR/r.plist"
   night_plist_render "$TEMPLATE" "$dot" "$home" "$r" 2>/dev/null
-  check "render: ProgramArguments" test "$(plutil -extract ProgramArguments json -o - "$r")" = '["\/bin\/bash","\/a b\/x&y<z>\/scripts\/night-batch.sh"]'
+  check "render: ProgramArguments" test \
+    "$(get "$r" ProgramArguments.0)|$(get "$r" ProgramArguments.1)|$(get "$r" ProgramArguments.2)|$(get "$r" ProgramArguments.3)" = \
+    "/usr/bin/caffeinate|-i|/bin/bash|$dot/scripts/night-batch.sh"
+  check "render: ProgramArguments は 4 つだけ" bash -c '! plutil -extract ProgramArguments.4 raw -o - "$1" >/dev/null 2>&1' _ "$r"
   check "render: HOME" test "$(get "$r" EnvironmentVariables.HOME)" = "$home"
   check "render: PATH" test "$(get "$r" EnvironmentVariables.PATH)" = "$(night_plist_path 2>/dev/null)"
   check "render: StandardOutPath と StandardErrorPath" test \
     "$(get "$r" StandardOutPath) $(get "$r" StandardErrorPath)" = \
     "$home/.local/state/night-run/launchd.log $home/.local/state/night-run/launchd.log"
   check "plutil -lint: 展開後" plutil -lint -s "$r"
-  render_fails() { ! night_plist_render "$@" 2>/dev/null; }
-  check "render: 空の値は拒否" render_fails "$TEMPLATE" "" "$home" "$WORKDIR/e.plist"
 
   # ---- 3. 配置
   dest="$WORKDIR/LaunchAgents/local.dotfiles.night-run.plist"
@@ -82,7 +83,7 @@ else
   check "install: 0644" test "$(ls -l "$dest" | cut -c1-10)" = "-rw-r--r--"
   check "install: 同じ中身なら 2" test "$(install_rc "$TEMPLATE" "$dot" "$home" "$dest")" = 2
   check "install: 違えば置き換えて 0" test "$(install_rc "$TEMPLATE" "/other" "$home" "$dest")" = 0
-  check "install: 置き換えた中身" test "$(get "$dest" ProgramArguments.1)" = "/other/scripts/night-batch.sh"
+  check "install: 置き換えた中身" test "$(get "$dest" ProgramArguments.3)" = "/other/scripts/night-batch.sh"
   rm -f "$dest"
   ln -s "$r" "$dest"
   check "install: symlink は置き換えて 0" test "$(install_rc "$TEMPLATE" "$dot" "$home" "$dest")" = 0

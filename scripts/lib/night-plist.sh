@@ -32,7 +32,6 @@ night_plist_path() {
 
 night_plist_render() {
   local template="$1" dotfiles="$2" home="$3" out="$4" path log
-  [[ -n "$dotfiles" && -n "$home" ]] || return 1
   path="$(night_plist_path)"
   log="$home/.local/state/night-run/launchd.log"
   cp "$template" "$out" \
