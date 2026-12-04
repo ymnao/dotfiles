@@ -492,8 +492,7 @@ e2e_out=$(env "${UNSET_ARGS[@]}" \
 #     FAIL 時は起動時 stderr も出す (source 失敗・構文エラーの切り分け用。
 #     stderr が空であることは要求しない — rbenv/pyenv の init が host 条件で
 #     出力するため。上部の「実物」ケースと同じ判断)。
-if printf '%s\n' "$e2e_out" \
-  | grep -q -x -F "$WORKDIR/e2e/home/.nodebrew/current/bin"; then
+if grep -q -x -F "$WORKDIR/e2e/home/.nodebrew/current/bin" <<< "$e2e_out"; then
   e2e_loaded=loaded
 else
   e2e_loaded="not-loaded (stderr: $(cat "$WORKDIR/e2e/stderr.txt"))"

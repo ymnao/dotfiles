@@ -58,7 +58,7 @@ paths=()
 while IFS= read -r -d '' f; do
   [ -n "$f" ] || continue
   # NOT_EXECUTABLE_DOC_PATTERN にマッチするファイルは content check 対象外
-  if ! printf '%s' "$f" | grep -qE "$NOT_EXECUTABLE_DOC_PATTERN"; then
+  if ! grep -qE "$NOT_EXECUTABLE_DOC_PATTERN" <<< "$f"; then
     paths+=("$f")
   fi
 done < <(git diff "$REF...HEAD" --name-only -z)
