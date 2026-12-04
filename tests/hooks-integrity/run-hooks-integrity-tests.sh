@@ -360,9 +360,9 @@ check_cmd "Notification matcher が操作待ち 6 種で pin されているこ�
 # --- 13. 配線: run-gate.sh / Makefile の「コメントでない実行行」から呼ばれている ---
 # 単なる grep だと直前の説明コメントに hook 名が残るだけで pass してしまうため、
 # 行頭が # でない行に限定して検査する。
-grep -vE '^[[:space:]]*(#|@#)' "$REPO_ROOT/tests/run-gate.sh" | grep -q 'hooks-integrity-warn.sh'
+grep -q 'hooks-integrity-warn.sh' <<< "$(grep -vE '^[[:space:]]*(#|@#)' "$REPO_ROOT/tests/run-gate.sh")"
 check "$?" "tests/run-gate.sh の実行行が hooks-integrity-warn.sh を呼ぶこと"
-grep -vE '^[[:space:]]*(#|@#)' "$REPO_ROOT/Makefile" | grep -q 'bash agents/hooks/hooks-integrity-warn.sh'
+grep -q 'bash agents/hooks/hooks-integrity-warn.sh' <<< "$(grep -vE '^[[:space:]]*(#|@#)' "$REPO_ROOT/Makefile")"
 check "$?" "Makefile の実行行が hooks-integrity-warn.sh を呼ぶこと"
 
 # --- 14. 網羅性: 実際に配線されている実行ファイルがすべて監視対象に載っているか ---

@@ -67,7 +67,7 @@ check_stderr_contains() {
   json=$(jq -cn --arg cwd "$2" --arg sid "$3" \
     '{"session_id":$sid,"hook_event_name":"Stop","stop_hook_active":false,"cwd":$cwd}')
   out=$(printf '%s' "$json" | TMPDIR="$BASE/hook-tmp" bash "$HOOK" 2>&1 >/dev/null) || rc=$?
-  if [ "$rc" = "$4" ] && printf '%s' "$out" | grep -q "$5"; then
+  if [ "$rc" = "$4" ] && grep -q "$5" <<< "$out"; then
     pass=$((pass + 1))
   else
     echo "FAIL $1: rc=$rc (期待 $4) / パターン=$5"
@@ -161,10 +161,10 @@ printf 'i=1; while [ "$i" -le 30 ]; do printf "line-%%02d\\n" "$i"; i=$((i+1)); 
 json=$(jq -cn --arg cwd "$repo" \
   '{"session_id":"s11","hook_event_name":"Stop","stop_hook_active":false,"cwd":$cwd}')
 stderr_out=$(printf '%s' "$json" | TMPDIR="$BASE/hook-tmp" bash "$HOOK" 2>&1 >/dev/null) || true
-if printf '%s' "$stderr_out" | grep -q "検証コマンドが失敗しました" \
-  && printf '%s' "$stderr_out" | grep -q "line-30" \
-  && printf '%s' "$stderr_out" | grep -q "line-11" \
-  && ! printf '%s' "$stderr_out" | grep -q "line-10"; then
+if grep -q "検証コマンドが失敗しました" <<< "$stderr_out" \
+  && grep -q "line-30" <<< "$stderr_out" \
+  && grep -q "line-11" <<< "$stderr_out" \
+  && ! grep -q "line-10" <<< "$stderr_out"; then
   pass=$((pass + 1))
 else
   echo "FAIL tail-boundary: tail -n 20 の境界 or ヘッダが期待どおりでない"
@@ -238,7 +238,7 @@ h5_start=$(date +%s)
 stderr_out=$(printf '%s' "$json" | STOP_GATE_TIMEOUT_SECS=1 TMPDIR="$BASE/hook-tmp" bash "$HOOK" 2>&1 >/dev/null) || rc=$?
 h5_elapsed=$(( $(date +%s) - h5_start ))
 check "timeout-block" 2 "$rc"
-if [ "$h5_elapsed" -lt 15 ] && printf '%s' "$stderr_out" | grep -q "タイムアウト"; then
+if [ "$h5_elapsed" -lt 15 ] && grep -q "タイムアウト" <<< "$stderr_out"; then
   pass=$((pass + 1))
 else
   echo "FAIL timeout-group-kill: elapsed=${h5_elapsed}s (15 秒未満 + stderr のタイムアウト注記を期待)"
@@ -273,7 +273,7 @@ json=$(jq -cn --arg cwd "$repo" \
   '{"session_id":"s21","hook_event_name":"Stop","stop_hook_active":false,"cwd":$cwd}')
 rc=0
 stderr_out=$(printf '%s' "$json" | TMPDIR="$BASE/hook-tmp" bash "$HOOK" 2>&1 >/dev/null) || rc=$?
-if [ "$rc" = 0 ] && ! printf '%s' "$stderr_out" | grep -q "SHOULD-NOT-RUN"; then
+if [ "$rc" = 0 ] && ! grep -q "SHOULD-NOT-RUN" <<< "$stderr_out"; then
   pass=$((pass + 1))
 else
   echo "FAIL multiline-conf-first-only: rc=$rc / stderr に 2 行目由来出力が混入"

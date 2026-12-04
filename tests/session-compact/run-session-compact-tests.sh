@@ -64,11 +64,11 @@ json=$(jq -cn --arg cwd "$repo" \
 out=$(printf '%s' "$json" | bash "$HOOK" 2>/dev/null)
 rc=$?
 check "exit-code" 0 "$rc"
-printf '%s' "$out" | grep -q "feature/compact-test" && pass=$((pass + 1)) \
+grep -q "feature/compact-test" <<< "$out" && pass=$((pass + 1)) \
   || { echo "FAIL branch-name: 出力にブランチ名がない"; fail=$((fail + 1)); }
-printf '%s' "$out" | grep -q "未コミット変更: 1 件" && pass=$((pass + 1)) \
+grep -q "未コミット変更: 1 件" <<< "$out" && pass=$((pass + 1)) \
   || { echo "FAIL dirty-count: 未コミット件数がない"; fail=$((fail + 1)); }
-printf '%s' "$out" | grep -q "初期コミット" && pass=$((pass + 1)) \
+grep -q "初期コミット" <<< "$out" && pass=$((pass + 1)) \
   || { echo "FAIL recent-commits: 直近コミットがない"; fail=$((fail + 1)); }
 
 # stdout の先頭行が `[` / `{` で始まってはいけない (issue #240)。codex はその 2 文字で
@@ -92,7 +92,7 @@ check "non-git-exit" 0 "$rc2"
 # 3. cwd 無し JSON: 実行時 pwd にフォールバック (リポジトリ内から実行)
 out3=$(printf '%s' '{"hook_event_name":"SessionStart","source":"compact"}' \
   | (cd "$repo" && bash "$HOOK" 2>/dev/null))
-printf '%s' "$out3" | grep -q "feature/compact-test" && pass=$((pass + 1)) \
+grep -q "feature/compact-test" <<< "$out3" && pass=$((pass + 1)) \
   || { echo "FAIL cwd-fallback: pwd フォールバックで出力が出ない"; fail=$((fail + 1)); }
 
 echo "----"

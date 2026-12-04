@@ -45,7 +45,7 @@ gh_segment=$(printf '%s\n' "$command" \
 [[ -z "$gh_segment" ]] && exit 0
 
 # --draft / -d は WIP 用 bypass (falsy 値 --draft=false 等は bypass しない)
-if printf '%s\n' "$gh_segment" | grep -qE '([[:space:]]|^)(--draft(=([Tt][Rr][Uu][Ee]|[Tt]|1))?|-d)([[:space:]]|$)'; then
+if grep -qE '([[:space:]]|^)(--draft(=([Tt][Rr][Uu][Ee]|[Tt]|1))?|-d)([[:space:]]|$)' <<< "$gh_segment"; then
   exit 0
 fi
 
@@ -86,7 +86,7 @@ extract_flag_value() {
 body_file=$(extract_flag_value '--body-file|-F')
 defer_found=""
 if [[ -n "$body_file" || $gh_segment == *--body-file* ]] \
-  || printf '%s\n' "$gh_segment" | grep -qE '[[:space:]]-F([[:space:]=]|$)'; then
+  || grep -qE '[[:space:]]-F([[:space:]=]|$)' <<< "$gh_segment"; then
   # --body-file 指定時は fail-closed: stdin (`-`)・変数展開 (`"$TMPDIR/x.md"`)・
   # 存在しない相対パス等、hook から通常ファイルとして解決できない形式は
   # 検査不能 = defer 検査の迂回経路になるためブロックする (この hook の他の

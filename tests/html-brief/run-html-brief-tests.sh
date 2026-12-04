@@ -152,7 +152,7 @@ render() {
 # (実際に fail() の process.exit を throw に置換した mutant が 1 行目検査を
 # すり抜けた)。frame の有無で見る。
 stderr_is_clean() { # <stderr ファイル>
-  head -1 "$1" | grep -q '^html-brief: ' || return 1
+  grep -q '^html-brief: ' <<< "$(head -1 "$1")" || return 1
   ! grep -qE '^[[:space:]]+at ' "$1"
 }
 
@@ -175,11 +175,11 @@ MINIMAL='{
 
 # --- 1. 最小構成が描画できる ---
 render "$MINIMAL"
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '<title>T</title>' \
-  && printf '%s' "$OUT" | grep -q '結論'; then ok; else ng "minimal renders (rc=$RC)"; fi
+if [ "$RC" -eq 0 ] && grep -q '<title>T</title>' <<< "$OUT" \
+  && grep -q '結論' <<< "$OUT"; then ok; else ng "minimal renders (rc=$RC)"; fi
 
 # charset を出す (file:// で開いたときに文字化けしないため)
-if printf '%s' "$OUT" | grep -q '<meta charset="utf-8">'; then ok; else ng "charset present"; fi
+if grep -q '<meta charset="utf-8">' <<< "$OUT"; then ok; else ng "charset present"; fi
 
 # --- 2. 必須フィールドの欠落を落とす ---
 expect_reject "missing title rejected" \
@@ -200,7 +200,7 @@ expect_reject "unknown section key rejected" \
 
 # --- 4. 壊れた JSON を落とす ---
 render '{"title": "T",'
-if clean_error && printf '%s' "$ERR" | grep -q 'JSON'; then ok; else ng "broken JSON rejected (rc=$RC)"; fi
+if clean_error && grep -q 'JSON' <<< "$ERR"; then ok; else ng "broken JSON rejected (rc=$RC)"; fi
 
 # --- 5. null 要素で stack trace にしない ---
 expect_reject "null row rejected" \
@@ -224,7 +224,7 @@ expect_reject "decision cells/columns mismatch rejected" \
 render '{"title": "T", "verdict": "V", "sections": [{"type": "decision",
   "columns": ["a", "判定", "c"],
   "rows": [{"label": "x", "badge": {"kind": "ok", "text": "採用"}, "cells": ["p"]}]}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'class="badge ok"'; then ok; else ng "decision renders (rc=$RC)"; fi
+if [ "$RC" -eq 0 ] && grep -q 'class="badge ok"' <<< "$OUT"; then ok; else ng "decision renders (rc=$RC)"; fi
 
 # --- 7. 不正な badge.kind を落とす ---
 # cells が配列でないとき、空配列に落とさず落とす
@@ -260,11 +260,11 @@ expect_reject "bad badge kind rejected" \
 render '{"title": "<script>alert(1)</script>", "verdict": "a & b \"c\" '"'"'d'"'"'",
   "sections": [{"type": "notes", "body": "<img src=x>"}]}'
 if [ "$RC" -eq 0 ] \
-  && ! printf '%s' "$OUT" | grep -q '<script>alert' \
-  && ! printf '%s' "$OUT" | grep -q '<img src=x>' \
-  && printf '%s' "$OUT" | grep -q '&lt;script&gt;' \
-  && printf '%s' "$OUT" | grep -q '&amp;' \
-  && printf '%s' "$OUT" | grep -q '&#39;'; then ok; else ng "escaping (rc=$RC)"; fi
+  && ! grep -q '<script>alert' <<< "$OUT" \
+  && ! grep -q '<img src=x>' <<< "$OUT" \
+  && grep -q '&lt;script&gt;' <<< "$OUT" \
+  && grep -q '&amp;' <<< "$OUT" \
+  && grep -q '&#39;' <<< "$OUT"; then ok; else ng "escaping (rc=$RC)"; fi
 
 # --- 9. 外部ホストへの参照がゼロ (CSP 準拠) ---
 # 全 section 型を含む入力に対して検査する (型ごとに経路が違うため)
@@ -300,14 +300,14 @@ if [ "$all_types_count" = "$renderer_types" ]; then ok; else
 # scheme に依存しない形にする (相対パスの @import / srcset も拒否)。
 SUBRESOURCE_RE='url\(|@import|<script|<iframe|<link |src=|srcset='
 render "$ALL_TYPES"
-if [ "$RC" -eq 0 ] && ! printf '%s' "$OUT" | grep -qE "$SUBRESOURCE_RE"; then
+if [ "$RC" -eq 0 ] && ! grep -qE "$SUBRESOURCE_RE" <<< "$OUT"; then
   ok; else ng "no subresource loads (rc=$RC)"; fi
 
 # 検査自体が効いていることを、既知の陽性で確かめる (パターンの空振り防止)
-if printf '<link href="x.css">' | grep -qE "$SUBRESOURCE_RE" \
-  && printf '@import "x.css";' | grep -qE "$SUBRESOURCE_RE" \
-  && printf '<img srcset="x.png">' | grep -qE "$SUBRESOURCE_RE" \
-  && printf 'background: url(x.png)' | grep -qE "$SUBRESOURCE_RE"; then
+if grep -qE "$SUBRESOURCE_RE" <<< '<link href="x.css">' \
+  && grep -qE "$SUBRESOURCE_RE" <<< '@import "x.css";' \
+  && grep -qE "$SUBRESOURCE_RE" <<< '<img srcset="x.png">' \
+  && grep -qE "$SUBRESOURCE_RE" <<< 'background: url(x.png)'; then
   ok; else ng "subresource pattern detects known positives"; fi
 
 # href が出るのは <a> だけ (数を突き合わせる)。**12 型すべてを含む出力で測る** —
@@ -326,8 +326,8 @@ if [ "$RC" -eq 0 ] && [ "$(printf '%s' "$OUT" | grep -oE '<a href="https?://' | 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "series",
   "points": [{"label": "a", "value": 10}, {"label": "b", "value": 5}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q 'width: 100%' \
-  && printf '%s' "$OUT" | grep -q 'width: 50%'; then ok; else ng "series bar widths (rc=$RC)"; fi
+  && grep -q 'width: 100%' <<< "$OUT" \
+  && grep -q 'width: 50%' <<< "$OUT"; then ok; else ng "series bar widths (rc=$RC)"; fi
 
 # 全て 0 でもゼロ除算で壊れない
 render '{"title": "T", "verdict": "V", "sections": [{"type": "series",
@@ -343,28 +343,28 @@ expect_reject "negative series value rejected" \
 BT='\140'
 render "$(printf '{"title": "T", "verdict": "%bx%b と **y** と _z_", "sections": [{"type": "notes", "body": "B"}]}' "$BT" "$BT")"
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<code>x</code>' \
-  && printf '%s' "$OUT" | grep -q '<strong>y</strong>' \
-  && ! printf '%s' "$OUT" | grep -q '\*\*y\*\*' \
-  && printf '%s' "$OUT" | grep -q '_z_'; then ok; else ng "inline code and bold only (rc=$RC)"; fi
+  && grep -q '<code>x</code>' <<< "$OUT" \
+  && grep -q '<strong>y</strong>' <<< "$OUT" \
+  && ! grep -q '\*\*y\*\*' <<< "$OUT" \
+  && grep -q '_z_' <<< "$OUT"; then ok; else ng "inline code and bold only (rc=$RC)"; fi
 
 # --- 12. diagram / walkthrough の描画 ---
 render '{"title": "T", "verdict": "V", "sections": [{"type": "diagram", "mermaid": "graph TD;A-->B;"}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '<pre class="mermaid">'; then ok; else ng "diagram renders (rc=$RC)"; fi
+if [ "$RC" -eq 0 ] && grep -q '<pre class="mermaid">' <<< "$OUT"; then ok; else ng "diagram renders (rc=$RC)"; fi
 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "walkthrough",
   "steps": [{"title": "s1", "body": "b1", "code": "cmd"}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<ol class="steps">' \
-  && printf '%s' "$OUT" | grep -q '<pre><code>cmd</code></pre>'; then ok; else ng "walkthrough renders (rc=$RC)"; fi
+  && grep -q '<ol class="steps">' <<< "$OUT" \
+  && grep -q '<pre><code>cmd</code></pre>' <<< "$OUT"; then ok; else ng "walkthrough renders (rc=$RC)"; fi
 
 # --- 12b. まだ測っていなかった分岐 ---
 # details の正常描画と、summary / body 欠落の拒否
 render '{"title": "T", "verdict": "V", "sections": [{"type": "notes", "body": "B",
   "details": {"summary": "S", "body": "D"}}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<details><summary>S</summary>' \
-  && printf '%s' "$OUT" | grep -q '<p>D</p>'; then ok; else ng "details renders (rc=$RC)"; fi
+  && grep -q '<details><summary>S</summary>' <<< "$OUT" \
+  && grep -q '<p>D</p>' <<< "$OUT"; then ok; else ng "details renders (rc=$RC)"; fi
 
 expect_reject "details missing summary rejected" \
   '{"title": "T", "verdict": "V", "sections": [{"type": "notes", "body": "B",
@@ -381,7 +381,7 @@ expect_reject "single column rejected" \
 # badge.kind 省略時は info に既定化する
 render '{"title": "T", "verdict": "V", "sections": [{"type": "decision",
   "columns": ["a", "判定"], "rows": [{"label": "x", "badge": {"text": "情報"}}]}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q 'class="badge info"'; then
+if [ "$RC" -eq 0 ] && grep -q 'class="badge info"' <<< "$OUT"; then
   ok; else ng "badge kind defaults to info (rc=$RC)"; fi
 
 # 引数なしで起動したら usage を出してクリーンに落ちる
@@ -395,25 +395,25 @@ if [ "$rc" -ne 0 ] && stderr_is_clean "$WORKDIR/err.txt" \
 # 日本語・絵文字・結合文字が壊れずに残り、同じ入力の HTML 特殊文字はエスケープされる
 render '{"title": "T", "verdict": "日本語 🎨 か゚ <b>", "sections": [{"type": "notes", "body": "B"}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '日本語 🎨 か゚' \
-  && printf '%s' "$OUT" | grep -q '&lt;b&gt;'; then ok; else ng "unicode preserved (rc=$RC)"; fi
+  && grep -q '日本語 🎨 か゚' <<< "$OUT" \
+  && grep -q '&lt;b&gt;' <<< "$OUT"; then ok; else ng "unicode preserved (rc=$RC)"; fi
 
 # --- 12c. 追加した 7 型 + diff + 内訳バー ---
 render '{"title": "T", "verdict": "V", "sections": [{"type": "compare",
   "left": {"label": "前", "code": "a"}, "right": {"label": "後", "body": "b"}}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<div class="compare">' \
-  && printf '%s' "$OUT" | grep -q '<p class="compare-label">前</p>'; then
+  && grep -q '<div class="compare">' <<< "$OUT" \
+  && grep -q '<p class="compare-label">前</p>' <<< "$OUT"; then
   ok; else ng "compare renders (rc=$RC)"; fi
 
 # diff は行頭 1 文字で色を分ける
 render '{"title": "T", "verdict": "V", "sections": [{"type": "walkthrough",
   "steps": [{"title": "s", "code": "@@ -1 +1 @@\n-old\n+new\n ctx", "codeLang": "diff"}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<pre class="diff">' \
-  && printf '%s' "$OUT" | grep -q '<span class="d-add">+new</span>' \
-  && printf '%s' "$OUT" | grep -q '<span class="d-del">-old</span>' \
-  && printf '%s' "$OUT" | grep -q '<span class="d-hunk">@@ -1 +1 @@</span>'; then
+  && grep -q '<pre class="diff">' <<< "$OUT" \
+  && grep -q '<span class="d-add">+new</span>' <<< "$OUT" \
+  && grep -q '<span class="d-del">-old</span>' <<< "$OUT" \
+  && grep -q '<span class="d-hunk">@@ -1 +1 @@</span>' <<< "$OUT"; then
   ok; else ng "diff code block (rc=$RC)"; fi
 
 expect_reject "unknown codeLang rejected" \
@@ -429,21 +429,21 @@ expect_reject "relative url rejected" \
     "items": [{"label": "x", "url": "/local/path"}]}]}'
 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "callout", "kind": "warn", "body": "w"}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '<div class="callout warn">'; then
+if [ "$RC" -eq 0 ] && grep -q '<div class="callout warn">' <<< "$OUT"; then
   ok; else ng "callout renders (rc=$RC)"; fi
 expect_reject "bad callout kind rejected" \
   '{"title": "T", "verdict": "V", "sections": [{"type": "callout", "kind": "danger", "body": "w"}]}'
 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "definitions",
   "items": [{"term": "t1", "body": "d1"}]}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '<dt>t1</dt>'; then
+if [ "$RC" -eq 0 ] && grep -q '<dt>t1</dt>' <<< "$OUT"; then
   ok; else ng "definitions renders (rc=$RC)"; fi
 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "checklist",
   "items": [{"label": "done", "checked": true}, {"label": "todo"}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<span class="check on"' \
-  && printf '%s' "$OUT" | grep -q '<span class="check off"'; then
+  && grep -q '<span class="check on"' <<< "$OUT" \
+  && grep -q '<span class="check off"' <<< "$OUT"; then
   ok; else ng "checklist renders (rc=$RC)"; fi
 expect_reject "non-boolean checked rejected" \
   '{"title": "T", "verdict": "V", "sections": [{"type": "checklist",
@@ -451,7 +451,7 @@ expect_reject "non-boolean checked rejected" \
 
 render '{"title": "T", "verdict": "V", "sections": [{"type": "tiles",
   "items": [{"label": "件数", "value": 56}]}]}'
-if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q '<p class="tile-value">56</p>'; then
+if [ "$RC" -eq 0 ] && grep -q '<p class="tile-value">56</p>' <<< "$OUT"; then
   ok; else ng "tiles renders (rc=$RC)"; fi
 expect_reject "non-scalar tile value rejected" \
   '{"title": "T", "verdict": "V", "sections": [{"type": "tiles",
@@ -460,8 +460,8 @@ expect_reject "non-scalar tile value rejected" \
 render '{"title": "T", "verdict": "V", "sections": [{"type": "timeline",
   "items": [{"when": "2026-08-06", "title": "t", "body": "b"}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<p class="tl-when">2026-08-06</p>' \
-  && printf '%s' "$OUT" | grep -q '<p class="tl-title">t</p>'; then
+  && grep -q '<p class="tl-when">2026-08-06</p>' <<< "$OUT" \
+  && grep -q '<p class="tl-title">t</p>' <<< "$OUT"; then
   ok; else ng "timeline renders (rc=$RC)"; fi
 
 # 内訳つきバー: 塗り分けと凡例が出る。内側の幅は行内の割合
@@ -470,10 +470,10 @@ render '{"title": "T", "verdict": "V", "sections": [{"type": "series",
     {"label": "Critical", "value": 1, "kind": "stop"},
     {"label": "Warning", "value": 3, "kind": "warn"}]}]}]}'
 if [ "$RC" -eq 0 ] \
-  && printf '%s' "$OUT" | grep -q '<span class="bar seg" style="width: 100%">' \
-  && printf '%s' "$OUT" | grep -q '<span class="seg-part stop" style="width: 25%">' \
-  && printf '%s' "$OUT" | grep -q '<span class="seg-part warn" style="width: 75%">' \
-  && printf '%s' "$OUT" | grep -q '<p class="legend">'; then
+  && grep -q '<span class="bar seg" style="width: 100%">' <<< "$OUT" \
+  && grep -q '<span class="seg-part stop" style="width: 25%">' <<< "$OUT" \
+  && grep -q '<span class="seg-part warn" style="width: 75%">' <<< "$OUT" \
+  && grep -q '<p class="legend">' <<< "$OUT"; then
   ok; else ng "segmented bar (rc=$RC)"; fi
 
 # 合計が value と一致しない内訳は落とす
@@ -515,9 +515,9 @@ expect_reject "codeLang typo without code rejected" \
 render '{"title": "T", "verdict": "V", "sections": [{"type": "walkthrough",
   "steps": [{"title": "s", "code": "-old\r\n\r\n+new", "codeLang": "diff"}]}]}'
 if [ "$RC" -eq 0 ] \
-  && ! printf '%s' "$OUT" | grep -q "$(printf '\r')" \
-  && printf '%s' "$OUT" | grep -q '<span class="d-ctx"></span>' \
-  && printf '%s' "$OUT" | grep -q '<span class="d-add">+new</span>'; then
+  && ! grep -q "$(printf '\r')" <<< "$OUT" \
+  && grep -q '<span class="d-ctx"></span>' <<< "$OUT" \
+  && grep -q '<span class="d-add">+new</span>' <<< "$OUT"; then
   ok; else ng "diff CRLF normalized and blank line kept (rc=$RC)"; fi
 
 # --- 13. 出力先ガード ---

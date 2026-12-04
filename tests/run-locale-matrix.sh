@@ -44,7 +44,7 @@ locale_available() {
     normalized=$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -d '-')
     # grep -F で fixed-string マッチ。正規化後のロケール名 (en_us.utf8 等) に
     # 含まれる `.` を正規表現の任意 1 文字として解釈させないため。
-    printf '%s\n' "$available_locales_normalized" | grep -Fqx -- "$normalized"
+    grep -Fqx -- "$normalized" <<< "$available_locales_normalized"
 }
 
 # ran/skipped/failed は indexed array で持つ (bash 3.2 で使用可能な範囲)。

@@ -64,9 +64,9 @@ set -euo pipefail
 # 対象外だが、規約自体はこのファイルにも適用する。
 export LC_ALL=C
 
-VERSION="v0.11.0"
-SHA256_LINUX_X86_64="8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
-SHA256_DARWIN_AARCH64="56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79"
+VERSION="v0.12.0"
+SHA256_LINUX_X86_64="28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+SHA256_DARWIN_AARCH64="4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a"
 
 # 対応するのは現行 runner の 2 経路のみ。未知の platform を暗黙に素通りさせると
 # 「pre-install の別バージョンが使われて green」という偽 pass になるため明示 fail

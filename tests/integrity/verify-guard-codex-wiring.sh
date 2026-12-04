@@ -122,7 +122,7 @@ for tool in Edit Write MultiEdit NotebookEdit Bash; do
     # 判定は matcher_matches に一本化する (上の回帰テストが担保)。
     if matcher_matches "$matcher" "$tool" claude; then
       cmds=$(printf '%s' "$entry" | jq -r '.hooks[].command')
-      if printf '%s' "$cmds" | grep -q 'guard-codex-dir.sh'; then
+      if grep -q 'guard-codex-dir.sh' <<< "$cmds"; then
         hit=1
         break
       fi
@@ -139,7 +139,7 @@ for tool in Bash apply_patch Edit Write; do
     matcher=$(printf '%s' "$entry" | jq -r '.matcher')
     if matcher_matches "$matcher" "$tool" codex; then
       cmds=$(printf '%s' "$entry" | jq -r '.hooks[].command')
-      if printf '%s' "$cmds" | grep -q 'guard-codex-dir.sh'; then
+      if grep -q 'guard-codex-dir.sh' <<< "$cmds"; then
         hit=1
         break
       fi

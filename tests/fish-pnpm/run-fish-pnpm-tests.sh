@@ -72,7 +72,7 @@ run_case() {
     fail=$((fail+1))
     return
   fi
-  if ! printf '%s\n' "$combined" | grep -q -- "$expect_pattern"; then
+  if ! grep -q -- "$expect_pattern" <<< "$combined"; then
     echo "FAIL $name: 出力に \"$expect_pattern\" が見つからない"
     echo "$combined" >&2
     fail=$((fail+1))

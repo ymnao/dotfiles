@@ -171,7 +171,7 @@ check_stderr() {
   json=$(jq -cn --arg c "$4" '{"tool_input":{"command":$c}}')
   out=$(printf '%s' "$json" \
     | (cd "$GH_REPO" && PATH="$BASE/bin:$PATH" VERIFY_CI_FIXTURE="$BASE/fixtures/$3.json" bash "$HOOK" 2>&1 >/dev/null)) || true
-  if printf '%s' "$out" | grep -q "$2"; then
+  if grep -q "$2" <<< "$out"; then
     pass=$((pass + 1))
   else
     echo "FAIL $1: stderr が /$2/ にマッチしない"
@@ -339,7 +339,7 @@ out=$(run_hook_payload_cwd "$GH_REPO" "$BASE/no-such-dir" success "gh pr create 
 check "payload-cwd-missing-dir-abs-clean-body" 0 "$(last_rc "$out")"
 cp "$BASE/clean-body.md" "$GH_REPO/rel-clean.md"
 out=$(run_hook_payload_cwd "$GH_REPO" "$BASE/no-such-dir" success 'gh pr create --title t --body-file rel-clean.md')
-if [ "$(last_rc "$out")" = 2 ] && printf '%s' "$out" | grep -q "絶対パスで渡してください"; then
+if [ "$(last_rc "$out")" = 2 ] && grep -q "絶対パスで渡してください" <<< "$out"; then
   pass=$((pass + 1))
 else
   echo "FAIL payload-cwd-missing-dir-relative-body: cwd 不能の案内付きで止まっていない: $out"
@@ -356,8 +356,8 @@ wt_sha=$(git -C "$BASE/wt" rev-parse HEAD)
 main_sha=$(git -C "$GH_REPO" rev-parse HEAD)
 out=$(run_hook_payload_cwd "$GH_REPO" "$BASE/wt" missing 'gh pr create --title t --body b')
 if [ "$wt_sha" != "$main_sha" ] && [ "$(last_rc "$out")" = 2 ] \
-  && printf '%s' "$out" | grep -qF "HEAD ($wt_sha)" \
-  && ! printf '%s' "$out" | grep -qF "$main_sha"; then
+  && grep -qF "HEAD ($wt_sha)" <<< "$out" \
+  && ! grep -qF "$main_sha" <<< "$out"; then
   pass=$((pass + 1))
 else
   echo "FAIL worktree-head: worktree の HEAD ($wt_sha) を見ていない: $out"
@@ -368,7 +368,7 @@ fi
 cp "$BASE/defer-body.md" "$BASE/wt/rel-body.md"
 cp "$BASE/clean-body.md" "$GH_REPO/rel-body.md"
 out=$(run_hook_payload_cwd "$GH_REPO" "$BASE/wt" success 'gh pr create --title t --body-file rel-body.md')
-if [ "$(last_rc "$out")" = 2 ] && printf '%s' "$out" | grep -q "fix-or-issue-or-dismiss"; then
+if [ "$(last_rc "$out")" = 2 ] && grep -q "fix-or-issue-or-dismiss" <<< "$out"; then
   pass=$((pass + 1))
 else
   echo "FAIL relative-body-file-payload-cwd: 入力 cwd 側の defer を検出していない: $out"

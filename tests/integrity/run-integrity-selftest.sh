@@ -437,7 +437,7 @@ check_trust_exit() {
 
 check_stdout_has() {
   # $1=名前, $2=出力, $3=含まれるべき文字列
-  if printf '%s\n' "$2" | LC_ALL=C grep -Fq "$3"; then
+  if LC_ALL=C grep -Fq "$3" <<< "$2"; then
     pass=$((pass + 1))
   else
     echo "FAIL $1: 出力に '$3' が含まれない"
@@ -447,7 +447,7 @@ check_stdout_has() {
 
 check_stdout_lacks() {
   # $1=名前, $2=出力, $3=含まれてはいけない文字列
-  if printf '%s\n' "$2" | LC_ALL=C grep -Fq "$3"; then
+  if LC_ALL=C grep -Fq "$3" <<< "$2"; then
     echo "FAIL $1: 出力に '$3' が含まれてはいけない"
     fail=$((fail + 1))
   else
@@ -773,11 +773,11 @@ check "trust-nohome-exit0" 0 "$nohome_rc"
 # pass するため、行頭が # / @# でない行に限定する
 # (tests/hooks-integrity/run-hooks-integrity-tests.sh のケース 13 と同型)
 TRUST_REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
-LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$TRUST_REPO_ROOT/tests/run-gate.sh" \
-  | LC_ALL=C grep -q 'verify-codex-hook-trust.sh'
+LC_ALL=C grep -q 'verify-codex-hook-trust.sh' \
+  <<< "$(LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$TRUST_REPO_ROOT/tests/run-gate.sh")"
 check "trust-wired-in-gate" 0 "$?"
-LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$TRUST_REPO_ROOT/Makefile" \
-  | LC_ALL=C grep -q 'bash tests/integrity/verify-codex-hook-trust.sh'
+LC_ALL=C grep -q 'bash tests/integrity/verify-codex-hook-trust.sh' \
+  <<< "$(LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$TRUST_REPO_ROOT/Makefile")"
 check "trust-wired-in-makefile" 0 "$?"
 
 # ---- verify-sandbox-exclusion-guard.sh の selftest (issue #267) ----
@@ -824,8 +824,8 @@ check "excl-cases-no-block-detected" 1 "$(run_excl_verifier "$EXCL_SETTINGS" "$E
 check "excl-cases-missing-detected" 1 "$(run_excl_verifier "$EXCL_SETTINGS" "$EXCL_HOOK" "$BASE/does-not-exist.jsonl")"
 
 # fixture 5: 配線: Makefile の「コメントでない実行行」から呼ばれている
-LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$EXCL_REPO_ROOT/Makefile" \
-  | LC_ALL=C grep -q 'bash tests/integrity/verify-sandbox-exclusion-guard.sh'
+LC_ALL=C grep -q 'bash tests/integrity/verify-sandbox-exclusion-guard.sh' \
+  <<< "$(LC_ALL=C grep -vE '^[[:space:]]*(#|@#)' "$EXCL_REPO_ROOT/Makefile")"
 check "excl-wired-in-makefile" 0 "$?"
 
 # ---- verify-settings-no-home-path.sh の selftest (issue #449) ----

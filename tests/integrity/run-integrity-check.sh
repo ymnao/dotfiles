@@ -133,7 +133,7 @@ if [ -f "$cj" ] && command -v jq >/dev/null 2>&1; then
     unknown=""
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      if ! printf '%s\n' "$allowed" | grep -qxF "$name"; then
+      if ! grep -qxF "$name" <<< "$allowed"; then
         unknown="$unknown $name"
       fi
     done <<EOF

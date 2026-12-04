@@ -79,7 +79,7 @@ jobs:
 
       # 前提が崩れたら fail させる (test-macos.yml の Verify environment と同じ
       # 方針)。ubuntu runner には shellcheck 0.9.0 が pre-install されており、
-      # PATH 解決がそちらに倒れると「CI は green だが手元 (0.11.0) より緩い」
+      # PATH 解決がそちらに倒れると「CI は green だが手元 (0.12.0) より緩い」
       # 偽 pass に戻る。バージョン番号も設置先 path も workflow 側には転記せず、
       # インストーラが GITHUB_ENV に書いた SHELLCHECK_BIN / SHELLCHECK_VERSION と
       # 突き合わせる (正本を 1 箇所に保つ。:? で未設定自体も fail させる)。
