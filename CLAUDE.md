@@ -39,6 +39,7 @@ skill / hook / テスト / CI は、この目的を安全に達成するため�
 - `.claude/backlog.conf` はリポジトリごとの backlog 観測設定（`/dev` と `/next` が参照するオプトインファイル。`BACKLOG_CAP` は起票ゲートの煙探知機）
 - `.claude/simplify-gate.conf` は `/simplify` を呼ばないままの `gh pr create` を止める hook (`claude/hooks/require-simplify-before-pr.sh`) のオプトインファイル（存在だけを見る）
 - `.claude/merge-gate.conf` はリポジトリごとの「人の確認が要る変更」の条件（`/pr` の merge 判定が base ブランチの版を読むオプトインファイル）
+- `.claude/night.conf` は夜間ランナー (`scripts/night-batch.sh`) の repo ごとの設定（GitHub の default branch の版を読むオプトインファイル。無い repo は回らない。書式は `night-run/night.conf.example`）
 - `REVIEW.md` はこの repo のレビューの前提（bash 3.2 / BSD・GNU 両対応など）。codex-review が base ブランチの版を全観点のプロンプトに足す。観点プロンプト（`codex/review-prompts/`）には repo 固有の前提を書かない
 - `tests/` — hook・スクリプトの回帰テスト群（make test で全実行）
 - `claude/templates/` — 新規プロジェクト用の CLAUDE.md テンプレート（5 種）
