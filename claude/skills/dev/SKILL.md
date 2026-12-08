@@ -303,6 +303,10 @@ codex-review は step 5 の /pr が risk tier に応じて実行するため
 `claude/hooks/` `scripts/` `tests/` のように `make test` が挙動そのものを
 観測できるものも対象外で、現状どおり PR へ進む。
 
+アプリの画面を足した・変えたときは、この確認として `ui-critique` skill を通す
+(skill の自動起動と AGENTS.md の 1 行だけでは、`/dev` の中の UI 作業で一度も
+起動しなかった。ymnao/dotfiles#565)。
+
 依頼するときは確認手順と合否の判定基準を書く (「開いてみて」ではなく
 「新しいペインで `echo $FISH_VERSION` が版番号を返せば OK」の粒度)。
 結果は PR の evidence に「実機で確認した項目」として転記し、**未確認の
