@@ -27,10 +27,16 @@ done
 WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
 # shellcheck source=scripts/lib/night-common.sh
 . "$REPO_ROOT/scripts/lib/night-common.sh"
+# 消せない属性を外す (undeletable のケースが付けたもの)
+unlock() {
+  chmod 700 "$1" && chflags nouchg "$1/clone/uchg" && chmod -N "$1/tmp/acl" "$1/config"
+}
+UNDELETABLE=""
 cleanup() {
   [ -n "${WORKDIR:-}" ] || return 0
-  # 権限の無いディレクトリや、消せない属性のケースが落ちたときの残りがありうる
-  rm -rf "$WORKDIR" 2>/dev/null || { nc_clear_attributes "$WORKDIR"; rm -rf "$WORKDIR"; }
+  [ -z "$UNDELETABLE" ] || unlock "$UNDELETABLE"
+  chmod -R u+rwx "$WORKDIR" 2>/dev/null
+  rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
 
@@ -153,23 +159,10 @@ printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_
 : > "$TMPDIR/.git/config"
 mkdir -p locked && : > locked/file && chmod 000 locked
 if [ "${STUB_CLAUDE:-}" = undeletable ]; then
-  deny='everyone deny delete,delete_child,list,search,writeattr,writesecurity'
-  long="$(printf 'd%.0s' $(seq 1 200))"
-  mkdir -p "$TMPDIR/a/b" "$TMPDIR/files"
-  ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/flag-link"
-  ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/acl-link"
-  : > "$TMPDIR/files/uchg" && : > "$TMPDIR/files/uappnd"
-  chmod +a 'everyone deny writeextattr' "$STUB_LOG/outside.jsonl" \
-    && chflags uchg .git/config "$TMPDIR/files/uchg" && chflags uappnd "$TMPDIR/files/uappnd" \
-    && chflags -h uchg "$TMPDIR/files/flag-link" && chmod -h +a 'everyone deny delete' "$TMPDIR/files/acl-link" \
-    && chmod +a "$deny" "$TMPDIR/a/b" && chflags uchg "$TMPDIR/a/b" \
-    && chmod +a "$deny" "$TMPDIR/a" && chflags uchg "$TMPDIR/a" \
-    && deep="$TMPDIR/deep" && mkdir "$deep" && cd "$deep" \
-    && for _ in 1 2 3 4 5 6; do mkdir "$long" && cd "$long" || exit 1; done && : > f && chflags uchg f \
-    && chmod +a 'everyone deny readattr' "$CLAUDE_CONFIG_DIR/.git" \
-    && chmod +a "$deny,readattr" "$NR_OUT" \
-    && : > "$STUB_LOG/undeletable-ready"
-  cd "$NR_CLONE" || exit 1
+  # out/ に付けると結果を写せなくなるので、ほかの 3 つに付ける
+  : > uchg && chflags uchg uchg && mkdir "$TMPDIR/acl" && mkfifo "$TMPDIR/acl/fifo" \
+    && chmod +a 'everyone deny delete,delete_child,list,search' "$TMPDIR/acl" \
+    && chmod +a 'everyone deny readattr' "$CLAUDE_CONFIG_DIR" && : > "$STUB_LOG/undeletable-ready"
 fi
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
@@ -185,7 +178,7 @@ material() {
   printf '## Summary\n%s\n' "${1:-本文}" > "$NR_OUT/pr-body.md"
 }
 case "${STUB_CLAUDE:-pr}" in
-  pr | max_turns | hang) commit "hello"; material ;;
+  pr | max_turns | hang | undeletable) commit "hello"; material ;;
   pr-secret-file) commit "token=claude-tok"; material ;;
   pr-secret-message) commit "hello" "feat: gh-tok を足す"; material ;;
   pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
@@ -289,8 +282,6 @@ check() {
 not() { ! "$@"; }
 eq() { [ "$1" = "$2" ]; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
-# Why not absent: readattr を拒む ACL があると、あるのに「無い」と答える
-not_listed() { local p; for p in "$1"/*; do [ "${p##*/}" != "$2" ] || return 1; done; }
 alive() { kill -0 "$1" 2>/dev/null; }
 has_line() { grep -qxF -- "$1" "$2"; }
 contains() { grep -qF -- "$1" "$2" 2>/dev/null; }
@@ -321,8 +312,9 @@ run_case() {
   WORK="${RUN%/runs/*}/work/${RUN##*/}"
   WORKP=""
   if [ -n "$RUN" ]; then
-    WORKP="$(cd "$RUN" && pwd -P)"
-    WORKP="${WORKP%/runs/*}/work/${WORKP##*/}"
+    # Why not cd "$RUN": undeletable のケースでは開けない
+    WORKP="$(cd "${RUN%/*}" && pwd -P)"
+    WORKP="${WORKP%/runs}/work/${RUN##*/}"
   fi
   USAGE_ROW="$(tail -n 1 "$C/home/.local/state/night-run/usage.tsv" 2>/dev/null || true)"
 }
@@ -467,18 +459,26 @@ check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'cla
 # 消せない属性は macOS だけのもの
 if [ "$(uname)" = Darwin ]; then
   run_case undeletable STUB_CLAUDE=undeletable
+  UNDELETABLE="$RUN"
   check "undeletable: 属性をすべて付けられた (前提)" test -e "$C/log/undeletable-ready"
-  for d in clone tmp config out; do
-    check "undeletable: フラグと ACL があっても $d/ を消す" not_listed "$RUN" "$d"
-  done
-  # ほかのディレクトリも残ると、それだけで属性を外す処理に進むので、単独で見る
+  check "undeletable: PR の作成まで進んで exit 0" eq "$RC" 0
+  check "undeletable: 残ったものを stderr に出す" contains "消せなかった: clone config tmp" "$C/err"
+  check "undeletable: 実行ディレクトリに cd できない" not bash -c 'cd "$1" 2>/dev/null' _ "$RUN"
+  check "undeletable: 残ったディレクトリにも cd できない" not bash -c 'cd "$1/clone" 2>/dev/null' _ "$RUN"
+  check "undeletable: 開けなくしたことを stderr に出す" contains "開けなくした: $RUN" "$C/err"
+  check "undeletable: 属性を外せば中に残っている (前提)" unlock "$RUN"
+  UNDELETABLE=""
+  check "undeletable: 写した結果は残る" test -f "$RUN/result/pr-title.txt"
+
+  # ほかのディレクトリも残ると、それだけで残ったと分かるので、単独で見る
   mkdir -p "$C/only/out/sub"
   chmod +a 'everyone deny readattr' "$C/only/out"
-  nc_scrub_run_dir "$C/only" || true
-  check "undeletable: readattr を拒む ACL だけでも消す" not_listed "$C/only" out
-  ls -le "$C/log/outside.jsonl" > "$C/outside-acl"
-  check "undeletable: symlink の先の ACL は変えない" contains "deny writeextattr" "$C/outside-acl"
+  check "undeletable: readattr を拒む ACL だけでも、残ったと答える" not nc_scrub_run_dir "$C/only"
+  chmod -N "$C/only/out"
 fi
+mkdir -p "$WORKDIR/case-name/Tmp"
+eq "$(nc_unscrubbed "$WORKDIR/case-name")" "Tmp " && name_ok=0 || name_ok=1
+check "scrub: 大文字小文字違いの名前も残ったものとみなす" eq "$name_ok" 0
 
 # --- 3. 公開前の照合 ---
 for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary \

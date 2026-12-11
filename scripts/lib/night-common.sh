@@ -29,46 +29,44 @@ nc_run_alive() {
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
-# nc_clear_attributes <ディレクトリ>: 中のものから、所有者の削除も拒む macOS のフラグと ACL を外す。
-# find がディレクトリの中を読む前に、その直下のすべてから外す (readattr を拒む ACL があると find は stat できず、
-# そのもの自身には -exec が走らない)。
-# Why not chflags -R と chmod -R -N: 上の階層が読み取りを拒むと下に届かず、symlink 自身の ACL も外れない。
-# Why not 全部に chmod -h -N だけ: 対象を開くので、読み取りを拒む ACL があると失敗する (2026-12-11 実測)。
-# Why not 全部に chmod -N: symlink では、先のファイル (外を指しうる) を変える。
-# Why not -exec: 深いパスは PATH_MAX を超えて chflags に渡せない
-nc_clear_attributes() {
-  (cd "$1" && find . -type d -execdir sh -c '
-    cd "./$1" || exit 0
-    all() { printf "%s\0" ./* ./.[!.]* ./..?*; }
-    all | xargs -0 chflags -h nouchg,nouappnd
-    all | xargs -0 chmod -h -N
-    for e in ./* ./.[!.]* ./..?*; do [ -L "$e" ] || printf "%s\0" "$e"; done | xargs -0 chmod -N
-    for e in ./* ./.[!.]* ./..?*; do
-      if [ -d "$e" ] && [ ! -L "$e" ]; then printf "%s\0" "$e"; fi
-    done | xargs -0 chmod u+rwx' _ {} \;) 2>/dev/null || true
-}
+# srt の中から書けるディレクトリ。実行の後に消す
+NC_SCRUB_DIRS=(clone tmp config out)
 
 # nc_scrub_run_dir <実行ディレクトリ>: srt の中から書けたディレクトリを消す。消せないものがあれば stderr に出して 1。
-# 中で agent が git の設定や filter を仕込めるので、残すと後で cd したときにプロンプトの git がそれを srt の外で実行する
+# 中で agent が git の設定や filter を仕込めるので、残すと後で cd したときにプロンプトの git がそれを srt の外で実行する。
+# 1 が返ったら、呼び側は実行ディレクトリを使い終えた後に nc_seal_run_dir を呼ぶ
 nc_scrub_run_dir() {
-  rm -rf "${1:?}/clone" "$1/tmp" "$1/config" "$1/out" 2>/dev/null || true
-  [[ -n "$(nc_unscrubbed "$1")" ]] || return 0
-  nc_clear_attributes "$1"
-  rm -rf "${1:?}/clone" "$1/tmp" "$1/config" "$1/out" || true
-  local left
+  local d left
+  for d in "${NC_SCRUB_DIRS[@]}"; do
+    [[ -L "$1/$d" ]] || chmod -R u+rwx "$1/$d" 2>/dev/null || true
+    rm -rf "${1:?}/$d" || true
+  done
   left="$(nc_unscrubbed "$1")"
   [[ -n "$left" ]] || return 0
   printf 'night-run: 消せなかった: %s\n' "$left" >&2
   return 1
 }
 
-# 消す対象のうち残っているもの。
+# 消す対象のうち残っているものの名前。実行ディレクトリの中を読めなければ、残っているものとして扱う。
 # Why not [[ -e ]] や rm の終了コード: readattr を拒む ACL があると、あるのに「無い」と答える (2026-12-11 実測)
-nc_unscrubbed() {
-  local p
+nc_unscrubbed() (
+  # macOS の既定のファイルシステムは大文字と小文字を区別しない
+  shopt -s nocasematch
+  [[ -r "$1" && -x "$1" ]] || { printf '(中を読めない) '; exit 0; }
   for p in "$1"/*; do
-    case "${p##*/}" in
-      clone | tmp | config | out) printf '%s\n' "$p" ;;
-    esac
+    for d in "${NC_SCRUB_DIRS[@]}"; do
+      [[ "${p##*/}" != "$d" ]] || printf '%s ' "${p##*/}"
+    done
   done
+)
+
+# nc_seal_run_dir <実行ディレクトリ>: 消せなかったものに cd できないよう、実行ディレクトリごと開けなくする。
+# Why not 中の ACL やフラグを外して消す: 中身は agent が作るので、FIFO で chmod が止まり、symlink や hard link で
+# 外のファイルの属性まで変える (#571)
+nc_seal_run_dir() {
+  if chmod 000 "$1"; then
+    printf 'night-run: 消せないものが残ったので開けなくした: %s\n' "$1" >&2
+  else
+    printf 'night-run: 消せないものが残り、開けなくすることもできなかった (cd しない): %s\n' "$1" >&2
+  fi
 }

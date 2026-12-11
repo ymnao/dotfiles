@@ -146,7 +146,7 @@ cleanup_work() {
       continue
     fi
     mv "$d" "$STATE_DIR/runs/$id" || { log "work/${id} を移せなかった"; continue; }
-    nc_scrub_run_dir "$STATE_DIR/runs/$id" 2>> "$LOG" || log "runs/${id} に消せなかったものがある"
+    nc_scrub_run_dir "$STATE_DIR/runs/$id" 2>> "$LOG" || nc_seal_run_dir "$STATE_DIR/runs/$id" 2>> "$LOG"
     log "途中で終わった実行を runs/${id} へ移した"
   done
 }
