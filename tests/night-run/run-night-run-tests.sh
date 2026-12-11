@@ -29,8 +29,7 @@ WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
 . "$REPO_ROOT/scripts/lib/night-common.sh"
 cleanup() {
   [ -n "${WORKDIR:-}" ] || return 0
-  chmod -R u+rwx "$WORKDIR" 2>/dev/null
-  # 消せない属性のケースが落ちたときは、属性が残っている
+  # 権限の無いディレクトリや、消せない属性のケースが落ちたときの残りがありうる
   rm -rf "$WORKDIR" 2>/dev/null || { nc_clear_attributes "$WORKDIR"; rm -rf "$WORKDIR"; }
 }
 trap cleanup EXIT
@@ -155,6 +154,7 @@ printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_
 mkdir -p locked && : > locked/file && chmod 000 locked
 if [ "${STUB_CLAUDE:-}" = undeletable ]; then
   deny='everyone deny delete,delete_child,list,search,writeattr,writesecurity'
+  long="$(printf 'd%.0s' $(seq 1 200))"
   mkdir -p "$TMPDIR/a/b" "$TMPDIR/files"
   ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/flag-link"
   ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/acl-link"
@@ -164,7 +164,12 @@ if [ "${STUB_CLAUDE:-}" = undeletable ]; then
     && chflags -h uchg "$TMPDIR/files/flag-link" && chmod -h +a 'everyone deny delete' "$TMPDIR/files/acl-link" \
     && chmod +a "$deny" "$TMPDIR/a/b" && chflags uchg "$TMPDIR/a/b" \
     && chmod +a "$deny" "$TMPDIR/a" && chflags uchg "$TMPDIR/a" \
+    && deep="$TMPDIR/deep" && mkdir "$deep" && cd "$deep" \
+    && for _ in 1 2 3 4 5 6; do mkdir "$long" && cd "$long" || exit 1; done && : > f && chflags uchg f \
+    && chmod +a 'everyone deny readattr' "$CLAUDE_CONFIG_DIR/.git" \
+    && chmod +a "$deny,readattr" "$NR_OUT" \
     && : > "$STUB_LOG/undeletable-ready"
+  cd "$NR_CLONE" || exit 1
 fi
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
@@ -284,6 +289,8 @@ check() {
 not() { ! "$@"; }
 eq() { [ "$1" = "$2" ]; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+# Why not absent: readattr を拒む ACL があると、あるのに「無い」と答える
+not_listed() { local p; for p in "$1"/*; do [ "${p##*/}" != "$2" ] || return 1; done; }
 alive() { kill -0 "$1" 2>/dev/null; }
 has_line() { grep -qxF -- "$1" "$2"; }
 contains() { grep -qF -- "$1" "$2" 2>/dev/null; }
@@ -462,7 +469,7 @@ if [ "$(uname)" = Darwin ]; then
   run_case undeletable STUB_CLAUDE=undeletable
   check "undeletable: 属性をすべて付けられた (前提)" test -e "$C/log/undeletable-ready"
   for d in clone tmp config out; do
-    check "undeletable: フラグと ACL があっても $d/ を消す" absent "$RUN/$d"
+    check "undeletable: フラグと ACL があっても $d/ を消す" not_listed "$RUN" "$d"
   done
   ls -le "$C/log/outside.jsonl" > "$C/outside-acl"
   check "undeletable: symlink の先の ACL は変えない" contains "deny writeextattr" "$C/outside-acl"

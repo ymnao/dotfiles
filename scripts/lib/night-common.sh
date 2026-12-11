@@ -29,25 +29,46 @@ nc_run_alive() {
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
-# nc_clear_attributes <パス>: 所有者の削除も拒む macOS のフラグと ACL を、上の階層から順に外す。
+# nc_clear_attributes <ディレクトリ>: 中のものから、所有者の削除も拒む macOS のフラグと ACL を外す。
+# find がディレクトリの中を読む前に、その直下のすべてから外す (readattr を拒む ACL があると find は stat できず、
+# そのもの自身には -exec が走らない)。
 # Why not chflags -R と chmod -R -N: 上の階層が読み取りを拒むと下に届かず、symlink 自身の ACL も外れない。
-# Why not 全部に chmod -h -N: 対象を開くので、読み取りを拒む ACL があると失敗する (2026-12-11 実測)。
-# Why not 全部に chmod -N: symlink では、先のファイル (外を指しうる) を変える
+# Why not 全部に chmod -h -N だけ: 対象を開くので、読み取りを拒む ACL があると失敗する (2026-12-11 実測)。
+# Why not 全部に chmod -N: symlink では、先のファイル (外を指しうる) を変える。
+# Why not -exec: 深いパスは PATH_MAX を超えて chflags に渡せない
 nc_clear_attributes() {
-  find "$1" -exec sh -c 'chflags -h nouchg,nouappnd "$1"
-    if [ -L "$1" ]; then chmod -h -N "$1"; else chmod -N "$1"; chmod u+rwx "$1"; fi' _ {} \; 2>/dev/null || true
+  (cd "$1" && find . -type d -execdir sh -c '
+    cd "./$1" || exit 0
+    all() { printf "%s\0" ./* ./.[!.]* ./..?*; }
+    all | xargs -0 chflags -h nouchg,nouappnd
+    all | xargs -0 chmod -h -N
+    for e in ./* ./.[!.]* ./..?*; do [ -L "$e" ] || printf "%s\0" "$e"; done | xargs -0 chmod -N
+    for e in ./* ./.[!.]* ./..?*; do
+      if [ -d "$e" ] && [ ! -L "$e" ]; then printf "%s\0" "$e"; fi
+    done | xargs -0 chmod u+rwx' _ {} \;) 2>/dev/null || true
 }
 
 # nc_scrub_run_dir <実行ディレクトリ>: srt の中から書けたディレクトリを消す。消せないものがあれば stderr に出して 1。
 # 中で agent が git の設定や filter を仕込めるので、残すと後で cd したときにプロンプトの git がそれを srt の外で実行する
 nc_scrub_run_dir() {
-  local d status=0
-  for d in clone tmp config out; do
-    [[ -e "$1/$d" || -L "$1/$d" ]] || continue
-    [[ -L "$1/$d" ]] || chmod -R u+rwx "$1/$d" 2>/dev/null || true
-    rm -rf "${1:?}/$d" 2>/dev/null && continue
-    nc_clear_attributes "$1/$d"
-    rm -rf "${1:?}/$d" || { printf 'night-run: %s を消せなかった: %s\n' "$d" "$1/$d" >&2; status=1; }
+  rm -rf "${1:?}/clone" "$1/tmp" "$1/config" "$1/out" 2>/dev/null || true
+  [[ -n "$(nc_unscrubbed "$1")" ]] || return 0
+  nc_clear_attributes "$1"
+  rm -rf "${1:?}/clone" "$1/tmp" "$1/config" "$1/out" || true
+  local left
+  left="$(nc_unscrubbed "$1")"
+  [[ -n "$left" ]] || return 0
+  printf 'night-run: 消せなかった: %s\n' "$left" >&2
+  return 1
+}
+
+# 消す対象のうち残っているもの。
+# Why not [[ -e ]] や rm の終了コード: readattr を拒む ACL があると、あるのに「無い」と答える (2026-12-11 実測)
+nc_unscrubbed() {
+  local p
+  for p in "$1"/*; do
+    case "${p##*/}" in
+      clone | tmp | config | out) printf '%s\n' "$p" ;;
+    esac
   done
-  return "$status"
 }
