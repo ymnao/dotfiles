@@ -471,6 +471,11 @@ if [ "$(uname)" = Darwin ]; then
   for d in clone tmp config out; do
     check "undeletable: フラグと ACL があっても $d/ を消す" not_listed "$RUN" "$d"
   done
+  # ほかのディレクトリも残ると、それだけで属性を外す処理に進むので、単独で見る
+  mkdir -p "$C/only/out/sub"
+  chmod +a 'everyone deny readattr' "$C/only/out"
+  nc_scrub_run_dir "$C/only" || true
+  check "undeletable: readattr を拒む ACL だけでも消す" not_listed "$C/only" out
   ls -le "$C/log/outside.jsonl" > "$C/outside-acl"
   check "undeletable: symlink の先の ACL は変えない" contains "deny writeextattr" "$C/outside-acl"
 fi
