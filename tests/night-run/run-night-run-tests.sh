@@ -25,7 +25,14 @@ while [ "$TMP_BASE" != "${TMP_BASE%/}" ]; do
   TMP_BASE="${TMP_BASE%/}"
 done
 WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
-cleanup() { [ -z "${WORKDIR:-}" ] || { chmod -R u+rwx "$WORKDIR" 2>/dev/null; rm -rf "$WORKDIR"; }; }
+# shellcheck source=scripts/lib/night-common.sh
+. "$REPO_ROOT/scripts/lib/night-common.sh"
+cleanup() {
+  [ -n "${WORKDIR:-}" ] || return 0
+  chmod -R u+rwx "$WORKDIR" 2>/dev/null
+  # 消せない属性のケースが落ちたときは、属性が残っている
+  rm -rf "$WORKDIR" 2>/dev/null || { nc_clear_attributes "$WORKDIR"; rm -rf "$WORKDIR"; }
+}
 trap cleanup EXIT
 
 STUB="$WORKDIR/stub"
@@ -146,6 +153,19 @@ ln -s "$STUB_LOG/outside.jsonl" "$P/link.jsonl"
 printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_DIR/.git/config"
 : > "$TMPDIR/.git/config"
 mkdir -p locked && : > locked/file && chmod 000 locked
+if [ "${STUB_CLAUDE:-}" = undeletable ]; then
+  deny='everyone deny delete,delete_child,list,search,writeattr,writesecurity'
+  mkdir -p "$TMPDIR/a/b" "$TMPDIR/files"
+  ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/flag-link"
+  ln -s "$STUB_LOG/outside.jsonl" "$TMPDIR/files/acl-link"
+  : > "$TMPDIR/files/uchg" && : > "$TMPDIR/files/uappnd"
+  chmod +a 'everyone deny writeextattr' "$STUB_LOG/outside.jsonl" \
+    && chflags uchg .git/config "$TMPDIR/files/uchg" && chflags uappnd "$TMPDIR/files/uappnd" \
+    && chflags -h uchg "$TMPDIR/files/flag-link" && chmod -h +a 'everyone deny delete' "$TMPDIR/files/acl-link" \
+    && chmod +a "$deny" "$TMPDIR/a/b" && chflags uchg "$TMPDIR/a/b" \
+    && chmod +a "$deny" "$TMPDIR/a" && chflags uchg "$TMPDIR/a" \
+    && : > "$STUB_LOG/undeletable-ready"
+fi
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":"unexpected"}\n'
@@ -436,6 +456,17 @@ check "pr: 結果の写しを残す" test -f "$RUN/result/pr-title.txt"
 check "pr: config/ に仕込んだ git の filter を実行しない" absent "$C/log/pwned"
 check "pr: 中継を止める" not alive "$(cat "$C/log/relay-pid")"
 check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|gh-tok' "$RUN"
+
+# 消せない属性は macOS だけのもの
+if [ "$(uname)" = Darwin ]; then
+  run_case undeletable STUB_CLAUDE=undeletable
+  check "undeletable: 属性をすべて付けられた (前提)" test -e "$C/log/undeletable-ready"
+  for d in clone tmp config out; do
+    check "undeletable: フラグと ACL があっても $d/ を消す" absent "$RUN/$d"
+  done
+  ls -le "$C/log/outside.jsonl" > "$C/outside-acl"
+  check "undeletable: symlink の先の ACL は変えない" contains "deny writeextattr" "$C/outside-acl"
+fi
 
 # --- 3. 公開前の照合 ---
 for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary \
