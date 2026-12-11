@@ -70,6 +70,8 @@ open な Dependabot PR を 1 branch に統合し、push を 1 回にして CI �
    - **npm**: cherry-pick **しない** (lockfile が世代衝突するため)
      - この repo は pnpm なので `spec=$(jq -r --argjson n <N> 'first(.[]|select(.number==$n)|"\(.package)@\(.toVersion)")' "<dir>/classified.json"); pnpm up "${spec:?classified.json から #<N> の spec を取れない}"` を使う (依存ごとに 1 commit を保つため、複数依存があっても 1 件ずつ回す)。他 lockfile (`package-lock.json` / `yarn.lock`) の repo に流用する場合は該当マネージャの update コマンドに置き換える
        - ここだけ変数に受けるのは、**`pnpm up ""` が fail-open だから**。空文字を渡すと exit 0 で**全依存が最新に更新される** (実測)。`git fetch` の `refs/heads/` 前置や `git commit -F` の空ファイルに相当する「空なら止まる」形が pnpm の引数側に無いので、`${spec:?...}` で shell に止めさせる。変数は同じ呼び出し内でしか使わないので persist の制約には掛からない
+       - **Claude Code の sandbox 内では `pnpm up` を試さず、最初から user の shell で打ってもらう**。store の operation lock が取れず `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK` (`Operation not permitted (os error 1)`) で exit 1 になる (2026-12-06 実測、PR #580)。上の式の `spec=$(...)` の中の jq だけを打ち、**表示された文字列をそのまま埋めた** `pnpm up <spec>` を渡す
+       - commit の前に `git diff package.json` で、変わったのがその依存の行だけであることを見る。pnpm が出す `↑ X → Y` の一覧は lockfile の差と一致しないことがある (同 PR で、main で既に上がっていた依存が並んだ) ので判定に使わない
        - **ターゲットバージョンも表から転記しない**。classifier が `toVersion` として出すのは `classify_semver` の regex が実際に検証した部分文字列そのもので、agent が生 title から読み直すと「検証した文字列と使う文字列が別物」に戻る (regex は `Bump foo from 1.0.0 to 1.0.1 to 9.9.9` のような末尾も許すので、目視の転記は一致しない)
      - 上の「commit」の形で、`<files>` = `package.json pnpm-lock.yaml`
    - **uv** (Python): npm と同じく cherry-pick しない (`uv.lock` が世代衝突するため)
