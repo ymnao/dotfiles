@@ -18,6 +18,7 @@
 #   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
 #   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
+#   (消せないものが残ったら、最後に実行ディレクトリを chmod 000 にする)
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
@@ -254,6 +255,7 @@ prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する
 # 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
 relay_pid=""
 copy_failed=0
+scrubbed=0
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
@@ -287,9 +289,16 @@ finalize() {
       printf 'night-run: 結果を写せなかった: %s\n' "$f" >&2
     fi
   done
-  nc_scrub_run_dir "$run" || true
+  ! nc_scrub_run_dir "$run" || scrubbed=1
 }
-trap finalize EXIT
+# 公開の処理が $run を読み書きするので、開けなくするのは最後。
+# finalize がシグナルなどで途中で終わっていても、消し終えたと分かるまでは消し直す
+on_exit() {
+  trap '' INT TERM
+  finalize || true
+  [[ "$scrubbed" == 1 ]] || nc_scrub_run_dir "$run" || nc_seal_run_dir "$run"
+}
+trap on_exit EXIT
 
 # token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
 # Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する

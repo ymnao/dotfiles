@@ -25,7 +25,24 @@ while [ "$TMP_BASE" != "${TMP_BASE%/}" ]; do
   TMP_BASE="${TMP_BASE%/}"
 done
 WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
-cleanup() { [ -z "${WORKDIR:-}" ] || { chmod -R u+rwx "$WORKDIR" 2>/dev/null; rm -rf "$WORKDIR"; }; }
+# shellcheck source=scripts/lib/night-common.sh
+. "$REPO_ROOT/scripts/lib/night-common.sh"
+# 消せない属性を外す (undeletable のケースが付けたもの)
+unlock() {
+  local rc=0
+  chmod 700 "$1" || rc=1
+  chflags nouchg "$1/clone/uchg" || rc=1
+  chmod -N "$1/tmp/acl" || rc=1
+  chmod -N "$1/config" || rc=1
+  return "$rc"
+}
+UNDELETABLE=""
+cleanup() {
+  [ -n "${WORKDIR:-}" ] || return 0
+  [ -z "$UNDELETABLE" ] || unlock "$UNDELETABLE"
+  chmod -R u+rwx "$WORKDIR" 2>/dev/null
+  rm -rf "$WORKDIR"
+}
 trap cleanup EXIT
 
 STUB="$WORKDIR/stub"
@@ -45,6 +62,17 @@ EOF
 cat > "$STUB/date" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${STUB_DATE:-}" ]; then printf '%s\n' "$STUB_DATE"; else exec /bin/date "$@"; fi
+EOF
+
+# STUB_RM_TERM があれば、後始末の最初の rm で night-run.sh に TERM を送り、消さずに終わる (1 回だけ)
+cat > "$STUB/rm" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_RM_TERM:-}" ] && [ "${2##*/}" = clone ] && mkdir "$STUB_LOG/rm-termed" 2>/dev/null; then
+  kill -TERM "$(cat "${2%/*}/runner.pid")"
+  sleep 1
+  exit 0
+fi
+exec /bin/rm "$@"
 EOF
 
 cat > "$STUB/gh" <<'EOF'
@@ -146,6 +174,12 @@ ln -s "$STUB_LOG/outside.jsonl" "$P/link.jsonl"
 printf '[filter "x"]\n\tclean = touch %s\n' "$STUB_LOG/pwned" > "$CLAUDE_CONFIG_DIR/.git/config"
 : > "$TMPDIR/.git/config"
 mkdir -p locked && : > locked/file && chmod 000 locked
+if [ "${STUB_CLAUDE:-}" = undeletable ]; then
+  # out/ に付けると結果を写せなくなるので、ほかの 3 つに付ける
+  : > uchg && chflags uchg uchg && mkdir "$TMPDIR/acl" && mkfifo "$TMPDIR/acl/fifo" \
+    && chmod +a 'everyone deny delete,delete_child,list,search' "$TMPDIR/acl" \
+    && chmod +a 'everyone deny readattr' "$CLAUDE_CONFIG_DIR" && : > "$STUB_LOG/undeletable-ready"
+fi
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":"unexpected"}\n'
@@ -160,7 +194,7 @@ material() {
   printf '## Summary\n%s\n' "${1:-本文}" > "$NR_OUT/pr-body.md"
 }
 case "${STUB_CLAUDE:-pr}" in
-  pr | max_turns | hang) commit "hello"; material ;;
+  pr | max_turns | hang | undeletable) commit "hello"; material ;;
   pr-secret-file) commit "token=claude-tok"; material ;;
   pr-secret-message) commit "hello" "feat: gh-tok を足す"; material ;;
   pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
@@ -294,8 +328,9 @@ run_case() {
   WORK="${RUN%/runs/*}/work/${RUN##*/}"
   WORKP=""
   if [ -n "$RUN" ]; then
-    WORKP="$(cd "$RUN" && pwd -P)"
-    WORKP="${WORKP%/runs/*}/work/${WORKP##*/}"
+    # Why not cd "$RUN": undeletable のケースでは開けない
+    WORKP="$(cd "${RUN%/*}" && pwd -P)"
+    WORKP="${WORKP%/runs}/work/${RUN##*/}"
   fi
   USAGE_ROW="$(tail -n 1 "$C/home/.local/state/night-run/usage.tsv" 2>/dev/null || true)"
 }
@@ -437,6 +472,29 @@ check "pr: config/ に仕込んだ git の filter を実行しない" absent "$C
 check "pr: 中継を止める" not alive "$(cat "$C/log/relay-pid")"
 check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|gh-tok' "$RUN"
 
+# 消せない属性は macOS だけのもの
+if [ "$(uname)" = Darwin ]; then
+  run_case undeletable STUB_CLAUDE=undeletable
+  UNDELETABLE="$RUN"
+  check "undeletable: 属性をすべて付けられた (前提)" test -e "$C/log/undeletable-ready"
+  check "undeletable: PR の作成まで進んで exit 0" eq "$RC" 0
+  check "undeletable: 残ったものを stderr に出す" contains "消せなかった: clone config tmp" "$C/err"
+  check "undeletable: 実行ディレクトリに cd できない" not bash -c 'cd "$1" 2>/dev/null' _ "$RUN"
+  check "undeletable: 残ったディレクトリにも cd できない" not bash -c 'cd "$1/clone" 2>/dev/null' _ "$RUN"
+  check "undeletable: 開けなくしたことを stderr に出す" contains "開けなくした: $RUN" "$C/err"
+  check "undeletable: 属性を外せば中に残っている (前提)" unlock "$RUN"
+  UNDELETABLE=""
+  check "undeletable: 写した結果は残る" test -f "$RUN/result/pr-title.txt"
+
+  # ほかのディレクトリも残ると、それだけで残ったと分かるので、単独で見る
+  mkdir -p "$C/only/out/sub"
+  chmod +a 'everyone deny readattr' "$C/only/out"
+  check "undeletable: readattr を拒む ACL だけでも、残ったと答える" not nc_scrub_run_dir "$C/only"
+  chmod -N "$C/only/out" || true
+fi
+mkdir -p "$WORKDIR/case-name/Tmp"
+check "scrub: 大文字小文字違いの名前も残ったものとみなす" eq "$(nc_unscrubbed "$WORKDIR/case-name")" "Tmp "
+
 # --- 3. 公開前の照合 ---
 for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary \
   pr-secretlint-directive; do
@@ -571,6 +629,13 @@ signal_run="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1
 check "signal: 実行ディレクトリを runs/ へ移す" test -n "$signal_run"
 check "signal: config/ を消す" absent "$signal_run/config"
 check "signal: 何も公開しない" test -z "$(night_branches)"
+
+run_case scrub-term STUB_RM_TERM=1
+check "scrub-term: 後始末の中で TERM を送った (前提)" test -d "$C/log/rm-termed"
+check "scrub-term: 何も公開しない" published_nothing
+for d in clone tmp config out; do
+  check "scrub-term: 後始末の途中で TERM されても $d/ を消す" absent "$RUN/$d"
+done
 
 # --- 6. gh の失敗と起動前の不備 ---
 run_case pr-create-fail STUB_GH_FAIL="pr create"

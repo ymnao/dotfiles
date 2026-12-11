@@ -474,14 +474,38 @@ W="$C/home/.local/state/night-run/work"
 mkdir -p "$W/dead/clone/.git" "$W/dead/out" "$W/live/clone"
 printf 'keep\n' > "$W/dead/CONDITIONS.md"
 chmod 000 "$W/dead/clone/.git"
+R="$C/home/.local/state/night-run/runs"
+mkdir -p "$R/killed/clone" "$R/publishing/clone"
+dead_pid > "$R/killed/runner.pid"
+printf '%s\n' "$$" > "$R/publishing/runner.pid"
 dead_pid > "$W/dead/runner.pid"
 printf '%s\n' "$$" > "$W/live/runner.pid"
 run_batch
-R="$C/home/.local/state/night-run/runs"
+check "leftover: runs/ に移した後に死んだ回も消す" absent "$R/killed/clone"
+check "leftover: runs/ の生きている回 (公開の処理中) は残す" test -d "$R/publishing/clone"
 check "leftover: 死んだ回を runs/ へ移す" contains keep "$R/dead/CONDITIONS.md"
 check "leftover: clone/ を消す" absent "$R/dead/clone"
 check "leftover: out/ を消す" absent "$R/dead/out"
 check "leftover: 生きている回は残す" test -d "$W/live/clone"
+check "leftover: 消しきれた回は開けるまま" test -x "$R/dead"
+
+# 消せない属性は macOS だけのもの
+if [ "$(uname)" = Darwin ]; then
+  new_case leftover-undeletable
+  W="$C/home/.local/state/night-run/work"
+  mkdir -p "$W/dead/clone"
+  dead_pid > "$W/dead/runner.pid"
+  : > "$W/dead/clone/f"
+  chflags uchg "$W/dead/clone/f"
+  run_batch
+  R="$C/home/.local/state/night-run/runs"
+  check "leftover-undeletable: 残った回は cd できない" not bash -c 'cd "$1" 2>/dev/null' _ "$R/dead"
+  check "leftover-undeletable: 残ったものをログに出す" contains "消せなかった: clone" "$LOGF"
+  check "leftover-undeletable: 開けなくしたことをログに出す" contains "開けなくした: $R/dead" "$LOGF"
+  check "leftover-undeletable: 夜の処理は続ける" contains "今夜の処理を終えた" "$LOGF"
+  chmod 700 "$R/dead" || true
+  check "leftover-undeletable: 消せないものが残っている (前提)" chflags nouchg "$R/dead/clone/f"
+fi
 
 # --- 7. 不備と打ち切り ---
 new_case no-conf

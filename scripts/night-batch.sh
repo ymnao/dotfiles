@@ -130,8 +130,9 @@ ghb_list() {
   jq -s 'add // []' "$tmp/page.json" > "$2"
 }
 
-# 残った work/: night-run.sh が KILL などで finalize を通らずに終わった回。runs/ へ移してから、srt の中から
-# 書けたディレクトリを消す (night-run.sh の finalize と同じ)。実行中の回は触らない
+# 残った work/: night-run.sh が KILL などで finalize を通らずに終わった回。runs/ へ移す。
+# その後で、runs/ のうち srt の中から書けたディレクトリが残っている回 (移した後に KILL された回を含む) を消す
+# (night-run.sh の終了時と同じ)。実行中の回と、開けなくしてある回は触らない
 cleanup_work() {
   local d id
   for d in "$STATE_DIR"/work/*; do
@@ -146,8 +147,12 @@ cleanup_work() {
       continue
     fi
     mv "$d" "$STATE_DIR/runs/$id" || { log "work/${id} を移せなかった"; continue; }
-    nc_scrub_run_dir "$STATE_DIR/runs/$id" 2>> "$LOG" || log "runs/${id} に消せなかったものがある"
     log "途中で終わった実行を runs/${id} へ移した"
+  done
+  for d in "$STATE_DIR"/runs/*; do
+    [[ -d "$d" && ! -L "$d" && -r "$d" && -x "$d" && -n "$(nc_unscrubbed "$d")" ]] || continue
+    ! nc_run_alive "$d" || continue
+    { nc_scrub_run_dir "$d" || nc_seal_run_dir "$d"; } 2>&1 | tee -a "$LOG" >&2
   done
 }
 
