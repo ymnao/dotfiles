@@ -255,7 +255,7 @@ prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する
 # 消した後に同じパスを作り直せる。移した後のパスには srt の規則で書けない (推定。docs の「実機の確認手順」)
 relay_pid=""
 copy_failed=0
-unscrubbed=0
+scrubbed=0
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
@@ -289,12 +289,14 @@ finalize() {
       printf 'night-run: 結果を写せなかった: %s\n' "$f" >&2
     fi
   done
-  nc_scrub_run_dir "$run" || unscrubbed=1
+  ! nc_scrub_run_dir "$run" || scrubbed=1
 }
-# 公開の処理が $run を読み書きするので、開けなくするのは最後
+# 公開の処理が $run を読み書きするので、開けなくするのは最後。
+# finalize がシグナルなどで途中で終わっていても、消し終えたと分かるまでは消し直す
 on_exit() {
-  finalize
-  [[ "$unscrubbed" == 0 ]] || nc_seal_run_dir "$run"
+  trap '' INT TERM
+  finalize || true
+  [[ "$scrubbed" == 1 ]] || nc_scrub_run_dir "$run" || nc_seal_run_dir "$run"
 }
 trap on_exit EXIT
 

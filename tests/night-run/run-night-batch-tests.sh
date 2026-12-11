@@ -474,10 +474,15 @@ W="$C/home/.local/state/night-run/work"
 mkdir -p "$W/dead/clone/.git" "$W/dead/out" "$W/live/clone"
 printf 'keep\n' > "$W/dead/CONDITIONS.md"
 chmod 000 "$W/dead/clone/.git"
+R="$C/home/.local/state/night-run/runs"
+mkdir -p "$R/killed/clone" "$R/publishing/clone"
+dead_pid > "$R/killed/runner.pid"
+printf '%s\n' "$$" > "$R/publishing/runner.pid"
 dead_pid > "$W/dead/runner.pid"
 printf '%s\n' "$$" > "$W/live/runner.pid"
 run_batch
-R="$C/home/.local/state/night-run/runs"
+check "leftover: runs/ に移した後に死んだ回も消す" absent "$R/killed/clone"
+check "leftover: runs/ の生きている回 (公開の処理中) は残す" test -d "$R/publishing/clone"
 check "leftover: 死んだ回を runs/ へ移す" contains keep "$R/dead/CONDITIONS.md"
 check "leftover: clone/ を消す" absent "$R/dead/clone"
 check "leftover: out/ を消す" absent "$R/dead/out"
@@ -498,7 +503,7 @@ if [ "$(uname)" = Darwin ]; then
   check "leftover-undeletable: 残ったものをログに出す" contains "消せなかった: clone" "$LOGF"
   check "leftover-undeletable: 開けなくしたことをログに出す" contains "開けなくした: $R/dead" "$LOGF"
   check "leftover-undeletable: 夜の処理は続ける" contains "今夜の処理を終えた" "$LOGF"
-  chmod 700 "$R/dead"
+  chmod 700 "$R/dead" || true
   check "leftover-undeletable: 消せないものが残っている (前提)" chflags nouchg "$R/dead/clone/f"
 fi
 

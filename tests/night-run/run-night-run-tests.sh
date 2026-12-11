@@ -29,7 +29,12 @@ WORKDIR="$(mktemp -d "$TMP_BASE/night-run-tests.XXXXXX")"
 . "$REPO_ROOT/scripts/lib/night-common.sh"
 # 消せない属性を外す (undeletable のケースが付けたもの)
 unlock() {
-  chmod 700 "$1" && chflags nouchg "$1/clone/uchg" && chmod -N "$1/tmp/acl" "$1/config"
+  local rc=0
+  chmod 700 "$1" || rc=1
+  chflags nouchg "$1/clone/uchg" || rc=1
+  chmod -N "$1/tmp/acl" || rc=1
+  chmod -N "$1/config" || rc=1
+  return "$rc"
 }
 UNDELETABLE=""
 cleanup() {
@@ -57,6 +62,17 @@ EOF
 cat > "$STUB/date" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${STUB_DATE:-}" ]; then printf '%s\n' "$STUB_DATE"; else exec /bin/date "$@"; fi
+EOF
+
+# STUB_RM_TERM があれば、後始末の最初の rm で night-run.sh に TERM を送り、消さずに終わる (1 回だけ)
+cat > "$STUB/rm" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_RM_TERM:-}" ] && [ "${2##*/}" = clone ] && mkdir "$STUB_LOG/rm-termed" 2>/dev/null; then
+  kill -TERM "$(cat "${2%/*}/runner.pid")"
+  sleep 1
+  exit 0
+fi
+exec /bin/rm "$@"
 EOF
 
 cat > "$STUB/gh" <<'EOF'
@@ -474,11 +490,10 @@ if [ "$(uname)" = Darwin ]; then
   mkdir -p "$C/only/out/sub"
   chmod +a 'everyone deny readattr' "$C/only/out"
   check "undeletable: readattr を拒む ACL だけでも、残ったと答える" not nc_scrub_run_dir "$C/only"
-  chmod -N "$C/only/out"
+  chmod -N "$C/only/out" || true
 fi
 mkdir -p "$WORKDIR/case-name/Tmp"
-eq "$(nc_unscrubbed "$WORKDIR/case-name")" "Tmp " && name_ok=0 || name_ok=1
-check "scrub: 大文字小文字違いの名前も残ったものとみなす" eq "$name_ok" 0
+check "scrub: 大文字小文字違いの名前も残ったものとみなす" eq "$(nc_unscrubbed "$WORKDIR/case-name")" "Tmp "
 
 # --- 3. 公開前の照合 ---
 for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-secret-title pr-secret-binary \
@@ -614,6 +629,13 @@ signal_run="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1
 check "signal: 実行ディレクトリを runs/ へ移す" test -n "$signal_run"
 check "signal: config/ を消す" absent "$signal_run/config"
 check "signal: 何も公開しない" test -z "$(night_branches)"
+
+run_case scrub-term STUB_RM_TERM=1
+check "scrub-term: 後始末の中で TERM を送った (前提)" test -d "$C/log/rm-termed"
+check "scrub-term: 何も公開しない" published_nothing
+for d in clone tmp config out; do
+  check "scrub-term: 後始末の途中で TERM されても $d/ を消す" absent "$RUN/$d"
+done
 
 # --- 6. gh の失敗と起動前の不備 ---
 run_case pr-create-fail STUB_GH_FAIL="pr create"
