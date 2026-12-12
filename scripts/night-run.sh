@@ -164,7 +164,11 @@ valid_token() {
 valid_token "$claude_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
 # 読み取り専用。srt の中には渡さず、issue を読むのと公開前の照合にだけ使う
 issued="$(nc_issue_token "$repo")" || die "GitHub App の token を発行できない"
-IFS=$'\t' read -r gh_token bot_login bot_email <<<"$issued"
+# Why not read <<<: here-string は一時ファイルを経由する (nc_issue_token と同じ)
+gh_token="${issued%%$'\t'*}"
+bot_login="${issued#*$'\t'}"
+bot_email="${bot_login#*$'\t'}"
+bot_login="${bot_login%%$'\t'*}"
 unset issued
 
 # srt と外の gh / git は、何も書かれない空の cwd/ で動かす。
@@ -462,7 +466,9 @@ prepare_pr() {
     return 1
   fi
   # 変えたファイルは night-batch.sh が次の夜の重なりの判定に使う。rename は元と先の両方を数える
-  if ! pgit diff --name-only --no-renames refs/remotes/origin/base...refs/heads/candidate > "$scan/files.txt"; then
+  # -z: 非 ASCII を含むパスを引用符で囲まずに出させる (重なりの判定は生のパスで glob を当てる)
+  if ! pgit diff --name-only -z --no-renames refs/remotes/origin/base...refs/heads/candidate | tr '\0' '\n' \
+    > "$scan/files.txt"; then
     prepare_error="変えたファイルの一覧を取れなかった"
     return 1
   fi

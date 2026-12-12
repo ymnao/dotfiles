@@ -23,8 +23,10 @@ nc_issue_token() {
   else
     out="$(printf '%s\n' "$key" | node "$NC_LIB_DIR/night-run-gh-token.mjs" "$cid" "$1")" || return 1
   fi
-  token="$(sed -n 1p <<<"$out")"
-  bot="$(sed -n 2p <<<"$out")"
+  # Why not <<<: bash 3.2 の here-string は一時ファイルを経由するので、token をディスクに書く
+  token="${out%%$'\n'*}"
+  bot="${out#*$'\n'}"
+  bot="${bot%%$'\n'*}"
   login="${bot%%$'\t'*}"
   email="${bot#*$'\t'}"
   # token は照合 (grep -F) に、login とメールアドレスは git の設定ファイルに入るので、形を決めて受ける

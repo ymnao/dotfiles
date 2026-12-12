@@ -33,7 +33,7 @@
 #   - NIGHT_HOT_FILES に当たる issue は 1 晩 1 件まで
 #   - blocked-by に open な issue が無い
 #   - grill のブロックの指紋が、書き込み権限のある人の最新の指紋コメントと一致する。一致しなければ着手せず
-#     agent-failed を付ける
+#     止めた理由を pending に登録する
 #
 # exit: 0 = 1 晩を終えた (時間帯の外・ロック中を含む) / 1 = 起動できなかった、または night-run.sh の
 #       exit 1 か 3 で夜を打ち切った
@@ -125,7 +125,8 @@ token_at=0
 use_token() {
   local issued
   issued="$(nc_issue_token "$1" 2> "$tmp/token.err")" || return 1
-  IFS=$'\t' read -r gh_token _ _ <<<"$issued"
+  # Why not read <<<: here-string は一時ファイルを経由する (nc_issue_token と同じ)
+  gh_token="${issued%%$'\t'*}"
   token_repo="$1"
   token_at="$(date +%s)"
 }
@@ -261,7 +262,7 @@ pick_issue() {
       ! hit="$(ns_glob_first "$g" "$tmp/pr-files.txt")" || break
     done < "$tmp/allowed.txt"
     if [[ -n "$hit" ]]; then
-      log "$repo#$n: agent-pr の open PR が変えた $hit に触りうるので飛ばす"
+      log "$repo#$n: agent-pr の open PR か未公開の PR の候補が変えた $hit に触りうるので飛ばす"
       continue
     fi
     hot=0

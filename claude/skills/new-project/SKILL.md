@@ -117,7 +117,7 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 ### 5. ラベル
 
 `$HOME/.claude/skills/grill-issue/SKILL.md` の step 9.1 の手順と表 (名前・色・説明) の
-とおりに、`need-grill` / `agent-ready` / `agent-wip` / `agent-failed` / `agent-pr` を作る。表はここに
+とおりに、`need-grill` / `agent-ready` / `agent-failed` / `agent-pr` を作る。表はここに
 複製しない (夜間ランナーが読むラベルの正本は grill-issue 側)。
 
 ### 6. check
@@ -127,7 +127,7 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
    を打って `<owner>/<name>` と `<branch>` を取る (通しの流れでは step 2 で控えてある)
 2. main 保護: `gh api repos/<owner>/<name>/rules/branches/<branch> --jq '[.[].type] | (["deletion","non_fast_forward","pull_request"] - .) | length'`
    → `0` なら OK。それ以外は足りないルールがある (step 4 をやり直す)
-3. ラベル: `gh label list --repo <owner>/<name> --limit 200 --json name --jq '[.[].name] | (["need-grill","agent-ready","agent-wip","agent-failed","agent-pr"] - .) | length'`
+3. ラベル: `gh label list --repo <owner>/<name> --limit 200 --json name --jq '[.[].name] | (["need-grill","agent-ready","agent-failed","agent-pr"] - .) | length'`
    → `0` なら OK。それ以外は step 5 をやり直す
 4. ローカル: `bash "$HOME/.claude/skills/new-project/check-ready.sh" <repo-dir>`
    → exit 0 なら OK。NG 行はそのまま報告に載せる

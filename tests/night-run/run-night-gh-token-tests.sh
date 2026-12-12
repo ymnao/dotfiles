@@ -59,7 +59,12 @@ globalThis.fetch = async (url, opts = {}) => {
   const path = new URL(url).pathname;
   appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ method: opts.method, url, auth: opts.headers?.authorization, body: opts.body ?? null }) + '\n');
   const reply = (status, json) => ({ ok: status < 300, status, json: async () => json });
-  if (path === '/app') return reply(200, { slug: 'night-app' });
+  if (path === '/app') {
+    if (mode === 'bad-json') {
+      return { ok: true, status: 200, json: async () => JSON.parse('<html>BODY-SNIPPET-ghs_leak</html>') };
+    }
+    return reply(200, { slug: 'night-app' });
+  }
   if (path.endsWith('/installation')) return mode === 'not-installed' ? reply(404, { message: 'Not Found' }) : reply(200, { id: 77 });
   if (path === '/app/installations/77/access_tokens') {
     return mode === 'no-token' ? reply(201, {}) : reply(201, { token: 'ghs_fake0123456789abcdef' });
@@ -123,13 +128,18 @@ FAKE_GH_MODE=no-token run_token no-token "$WORKDIR/key.b64" Iv23test ymnao/examp
 check "no-token: 応答に token が無ければ exit 1" eq "$RC" 1
 check "no-token: stdout に何も出さない" eq "$(cat "$C/out")" ""
 
+FAKE_GH_MODE=bad-json run_token bad-json "$WORKDIR/key.b64" Iv23test ymnao/example
+check "bad-json: 本文が JSON でなければ exit 1" eq "$RC" 1
+check "bad-json: stderr にパスを書く" contains "GET /app: 本文を読めない" "$C/err"
+check "bad-json: stderr に本文を書かない" not contains "BODY-SNIPPET" "$C/err"
+
 printf 'not-a-key\n' > "$WORKDIR/bad.b64"
 run_token bad-key "$WORKDIR/bad.b64" Iv23test ymnao/example
 check "bad-key: 読めない秘密鍵は exit 1" eq "$RC" 1
 check "bad-key: API を呼ばない" eq "$(wc -l < "$C/calls.jsonl" | tr -d ' ')" 0
 
 i=0
-for bad in 'ymnao/example;id' 'ymnao' '../x'; do
+for bad in 'ymnao/example;id' 'ymnao' '../x' 'ymnao/..' 'ymnao/.'; do
   i=$((i + 1))
   run_token "bad-repo-$i" "$WORKDIR/key.b64" Iv23test "$bad"
   check "bad repo ($bad): exit 1" eq "$RC" 1

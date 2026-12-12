@@ -31,6 +31,7 @@ if (!clientId || !/^[A-Za-z0-9.]+$/.test(clientId) || !repo || !/^[A-Za-z0-9-]+\
   die('usage: night-run-gh-token.mjs <client_id> <owner/repo> (秘密鍵の base64 は stdin)');
 }
 const [owner, name] = repo.split('/');
+if (name === '.' || name === '..') die('repo の名前を扱えない');
 
 let key;
 try {
@@ -61,12 +62,18 @@ async function call(method, path, auth, body) {
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30000),
     });
   } catch {
     die(`${method} ${path}: 届かない`);
   }
   if (!res.ok) die(`${method} ${path}: ${res.status}`);
-  return res.json();
+  try {
+    return await res.json();
+  } catch {
+    // 本文は token を含みうるので出さない
+    die(`${method} ${path}: 本文を読めない`);
+  }
 }
 
 const app = await call('GET', '/app', jwt);

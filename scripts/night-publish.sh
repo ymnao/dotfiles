@@ -48,7 +48,7 @@ pgit_gh() {
   pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
 }
 
-# 1 行目だけを、決まった形のときに返す
+# 1 行目だけを返す。形は呼び側で確かめる
 field() {
   local v=""
   v="$(head -n 1 "$1" 2>/dev/null)" || true
@@ -80,8 +80,9 @@ publish_pr() {
   printf '  PR: %s\n' "$url"
   # 以下は PR ができた後なので、失敗しても pending から消す (残すと、次に打ったときに PR を二重に作る)
   # Why not gh pr create --label: ラベルが無い repo では、push の後で PR の作成ごと落ちる
-  gh label create agent-pr --repo "$repo" --color 5319e7 --description "夜間ランナーが作った PR" --force >/dev/null \
-    && gh pr edit "$url" --repo "$repo" --add-label agent-pr >/dev/null \
+  # 既にあれば作成は失敗するが、手で変えた色や説明を上書きしないよう --force は付けない
+  gh label create agent-pr --repo "$repo" --color 5319e7 --description "夜間ランナーが作った PR" >/dev/null 2>&1 || true
+  gh pr edit "$url" --repo "$repo" --add-label agent-pr >/dev/null \
     || { echo "  agent-pr を付けられなかった。手で付ける"; status=1; }
   gh issue edit "$issue" --repo "$repo" --remove-label agent-ready >/dev/null \
     || { echo "  issue の agent-ready を外せなかった。手で外す"; status=1; }
@@ -106,18 +107,23 @@ for d in "$STATE_DIR"/pending/*; do
   repo="$(field "$d/repo")"
   issue="$(field "$d/issue")"
   kind="$(field "$d/kind")"
-  if ! nc_valid_repo "$repo" || [[ ! "$issue" =~ ^[0-9]+$ ]] || [[ "$kind" != pr && "$kind" != failed ]]; then
-    printf '\n読めない結果を飛ばす: %s\n' "$d"
-    status=1
-    continue
-  fi
-  printf '\n=== %s#%s ===\n' "$repo" "$issue"
+  # 材料を読めない件も、捨てられるようにする (残ると night-batch.sh がその issue を拾わず、上限にも数え続ける)
+  problem=""
   touches_github=0
-  if [[ "$kind" == failed ]]; then
-    [[ -f "$d/comment.md" ]] || { echo "コメントの材料が無いので飛ばす"; status=1; continue; }
-    echo "夜間ランナーが止めた。issue にこのコメントを書き、agent-failed を付ける:"
-    show < "$d/comment.md" | sed 's/^/  | /'
+  if ! nc_valid_repo "$repo" || [[ ! "$issue" =~ ^[0-9]+$ ]] || [[ "$kind" != pr && "$kind" != failed ]]; then
+    printf '\n=== %s ===\n' "$d"
+    problem="読めない結果"
+  elif [[ "$kind" == failed ]]; then
+    printf '\n=== %s#%s ===\n' "$repo" "$issue"
+    if [[ -f "$d/comment.md" ]]; then
+      echo "夜間ランナーが止めた。issue にこのコメントを書き、agent-failed を付ける:"
+      # Why LC_ALL=C: BSD sed は UTF-8 ロケールで不正なバイトに当たると落ちる
+      show < "$d/comment.md" | LC_ALL=C sed 's/^/  | /'
+    else
+      problem="コメントの材料が無い"
+    fi
   else
+    printf '\n=== %s#%s ===\n' "$repo" "$issue"
     run_id="$(field "$d/run")"
     base="$(field "$d/base")"
     stamp="${run_id##*-}"
@@ -125,27 +131,34 @@ for d in "$STATE_DIR"/pending/*; do
     pub="$rdir/publish.git"
     if [[ ! "$run_id" =~ ^[A-Za-z0-9_.-]+$ || "$run_id" == *..* || ! "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
       || ! nc_valid_branch "$base" || [[ ! -d "$pub" || ! -f "$rdir/scan/title.txt" || ! -f "$rdir/pr-body.md" ]]; then
-      echo "PR の候補の材料を読めないので飛ばす ($d)"
-      status=1
-      continue
+      problem="PR の候補の材料を読めない"
+    else
+      printf '題: %s\n' "$(show < "$rdir/scan/title.txt")"
+      printf '本文: %s\n' "$rdir/pr-body.md"
+      pgit diff --stat --no-renames refs/remotes/origin/base...refs/heads/candidate | show
+      # Why not 名前の一覧を grep: git は非 ASCII を含むパスを引用符で囲んで出す。
+      # Why not three-dot: 古い base の上に積んだ候補は、base より古い版の workflow を持ち込める
+      rc=0
+      pgit diff --quiet --no-renames refs/remotes/origin/base refs/heads/candidate -- .github || rc=$?
+      if [[ "$rc" != 0 ]]; then
+        touches_github=1
+        echo "注意: .github/ が default branch と違う (または比べられない)。y を選んでも push しない"
+      fi
     fi
-    printf '題: %s\n' "$(show < "$rdir/scan/title.txt")"
-    printf '本文: %s\n' "$rdir/pr-body.md"
-    if ! files="$(pgit diff --name-only --no-renames refs/remotes/origin/base...refs/heads/candidate)"; then
-      echo "変更を読めないので飛ばす"
-      status=1
-      continue
-    fi
-    pgit diff --stat --no-renames refs/remotes/origin/base...refs/heads/candidate | show
-    ! grep -q '^\.github/' <<<"$files" || touches_github=1
-    [[ "$touches_github" == 0 ]] || echo "注意: .github/ を変えている。y を選んでも push しない"
   fi
-  printf '公開する? [y = 公開 / n = 見送り / d = 捨てる] '
+  if [[ -n "$problem" ]]; then
+    printf '%sので公開できない。捨てる? [d = 捨てる / n = 見送り] ' "$problem"
+  else
+    printf '公開する? [y = 公開 / n = 見送り / d = 捨てる] '
+  fi
   ans=""
   read -r ans || true
   case "$ans" in
     y)
-      if "publish_$kind"; then
+      if [[ -n "$problem" ]]; then
+        echo "  見送った"
+        status=1
+      elif "publish_$kind"; then
         rm -rf "$d"
       else
         status=1
@@ -155,7 +168,10 @@ for d in "$STATE_DIR"/pending/*; do
       rm -rf "$d"
       echo "  捨てた (issue は agent-ready のまま。次の晩にまた拾う)"
       ;;
-    *) echo "  見送った" ;;
+    *)
+      echo "  見送った"
+      [[ -z "$problem" ]] || status=1
+      ;;
   esac
 done
 [[ "$found" == 1 ]] || echo "未公開の結果は無い"

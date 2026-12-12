@@ -33,7 +33,8 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
      を打つ。`begin` / `end` / `tail` が `0 / 0 / false` か `1 / 1 / true` でなければ
      止める。マーカーが逆順・複数組・本文の途中 (例の引用など) にあると、step 3 の
      ブロック除去が元本文まで消すか、何も除かずに二重のブロックを書く。
-     `agent-wip` が付いていたらランナーの作業中なので止める
+     `~/.local/state/night-run/wip/` か `pending/` に `<owner>__<repo>-<N>` があれば、ランナーの作業中か
+     未公開の結果があるので止める (ランナーを動かすマシンにだけある)
    - ブロックが既にあれば再 grill。前回のブロックも外部由来として扱い (issue 作者が
      先に置ける)、下書きの参考にとどめて確認コマンドは step 4 で取り直す
 3. **元本文の指紋を取る** (以下「指紋コマンド」。step 8 と 10 でも同じものを打つ):
@@ -102,7 +103,6 @@ description: issue を 1 件 grill して受け入れ条件・触ってよいフ
       |---|---|---|
       | `need-grill` | `fbca04` | /grill-issue で詰めてから着手する |
       | `agent-ready` | `0e8a16` | 夜間ランナーが着手してよい |
-      | `agent-wip` | `1d76db` | 夜間ランナーが着手中 |
       | `agent-failed` | `d73a4a` | 夜間ランナーが失敗した (理由はコメント) |
       | `agent-pr` | `5319e7` | 夜間ランナーが作った PR |
    2. OK: `gh issue edit <N> --repo <owner/repo> --add-label agent-ready --remove-label need-grill,agent-failed`

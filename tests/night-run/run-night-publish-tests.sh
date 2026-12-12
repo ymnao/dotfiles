@@ -141,6 +141,7 @@ check "pr-y: PR の題は照合済みの title.txt" eq "$(arg_after --title "$C/
 check "pr-y: PR の本文は照合済みの pr-body.md" contains "Closes #42" "$C/log/pr-body.md"
 check "pr-y: PR の作成にはラベルを付けない" not grep -qxF -- --label "$C/log/pr-create-args"
 check "pr-y: agent-pr のラベルを用意する" gh_called "label create agent-pr --repo ymnao/example"
+check "pr-y: 既存のラベルの色と説明を上書きしない" not gh_called "--force"
 check "pr-y: PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
 check "pr-y: issue の agent-ready を外す" gh_called "issue edit 42 --repo ymnao/example --remove-label agent-ready"
 check "pr-y: pending から消す" absent "$PEND"
@@ -201,6 +202,27 @@ check "pr-github: PR を作らない" not gh_called "pr create"
 check "pr-github: pending に残す" test -d "$PEND"
 check "pr-github: 理由を出す" contains ".github/ を変える" "$C/out"
 
+new_case pr-github-nonascii
+add_pr '.github/workflows/あ.yml'
+run_publish 'y\n'
+check "pr-github-nonascii: 非 ASCII の名前でも .github/ を変える候補は push しない" eq "$(night_ref)" ""
+check "pr-github-nonascii: pending に残す" test -d "$PEND"
+
+# default branch が .github/ を直した後でも、古い base の上に積んだ候補は古い版の workflow を持ち込む
+new_case pr-github-oldbase
+add_pr docs/a.md
+w3="$C/work3"
+git clone -q "$REMOTE" "$w3"
+mkdir -p "$w3/.github"
+printf 'fixed\n' > "$w3/.github/ci.yml"
+git -C "$w3" add .github/ci.yml
+g -C "$w3" commit -q -m "ci"
+git -C "$w3" push -q origin HEAD:main
+git -C "$ST/runs/$RUN_ID/publish.git" fetch -q "$REMOTE" "refs/heads/main:refs/remotes/origin/base"
+run_publish 'y\n'
+check "pr-github-oldbase: base と .github/ が違う候補は push しない" eq "$(night_ref)" ""
+git -C "$REMOTE" update-ref refs/heads/main "$(git -C "$REMOTE" rev-parse main~1)"
+
 # --- 3. 止めた理由 ---
 new_case failed-y
 add_failed '止めた理由\n'
@@ -232,12 +254,28 @@ check "escape: 端末に ESC を出さない" not grep -q "$(printf '\033')" "$C
 check "escape: 端末に BEL を出さない" not grep -q "$(printf '\007')" "$C/out"
 check "escape: 文字は残す" contains "a]0;pwnedb" "$C/out"
 
+new_case bad-utf8
+add_failed 'a\343b\n'
+run_publish 'd\n' LC_ALL=en_US.UTF-8
+check "bad-utf8: 不正なバイトがあっても落ちない" eq "$RC" 0
+check "bad-utf8: 捨てられる" absent "$PEND"
+
 new_case bad-entry
 add_failed
 printf 'ymnao/x;id\n' > "$PEND/repo"
 run_publish 'y\n'
 check "bad-entry: exit 1" eq "$RC" 1
 check "bad-entry: gh を打たない" absent "$C/log/gh.log"
+check "bad-entry: pending に残す" test -d "$PEND"
+run_publish 'd\n'
+check "bad-entry: 読めない結果も d で捨てられる" absent "$PEND"
+
+new_case missing-run
+add_pr docs/a.md
+rm -rf "$ST/runs"
+run_publish 'd\n'
+check "missing-run: 材料が無い候補も d で捨てられる" absent "$PEND"
+check "missing-run: gh を打たない" absent "$C/log/gh.log"
 
 new_case bad-run
 add_pr docs/a.md
