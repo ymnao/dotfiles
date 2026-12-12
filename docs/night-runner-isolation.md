@@ -220,9 +220,12 @@ user の `gh` で行う。
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
 - commit の名前とメールは、App の bot の login と noreply アドレス (`<id>+<slug>[bot]@users.noreply.github.com`) にする。
   agent が書いた commit を user のものと見分けるため
-- login keychain に置くと、対話セッションの agent からも `security` で読まれうる (推定)。組み込み sandbox を
-  有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
-  (2026-11-25、存在の確認だけで値は読んでいない)。日常の `gh` の token と同じ条件なので、#560 で扱う
+- 対話セッションの sandbox は、#588 で `~/Library/Keychains` を `denyRead` に入れた。sandbox 内の Bash から
+  `security find-generic-password -s gh:github.com -w` (値は `/dev/null` へ) は、入れる前が exit 0、入れた後が
+  exit 44 (2026-12-12)。公式 docs は Keychain を sandbox の既定の保護の対象外としている。
+  `excludedCommands` の `gh` は sandbox の外で動くので、`gh auth token` の経路は残る (推定。値が出るので実行していない)。
+  塞いだのは sandbox の中で動くコード (依存パッケージの script やテストなど) が token を読む経路だけ。
+  代わりに sandbox 内の `git push` が認証できなくなる ([sandbox-git.md](sandbox-git.md))
 - 夜のランナーは、日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` を使わない。朝の `night-publish` は
   user の `gh` で push する (`credential.helper=!gh auth git-credential`)
 - 以前は書き込みのできる fine-grained PAT (`night-run.gh-token`) を夜通し持っており、PAT では merge を権限で

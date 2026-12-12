@@ -9,7 +9,7 @@ sandbox 内の git は、次の 2 種類のエラーを出しながら**本体�
 
 1. config を書くサブコマンド (`push -u` / `branch -d` 等) は、sandbox が repo の
    `.git/config` を lock できないため `error: could not lock config file .git/config` を出す
-2. proxy を通る network 操作 (`push` / `fetch` / `ls-remote` 等) は、`-u` の有無や
+2. proxy を通る network 操作 (`fetch` / `ls-remote` 等。push は下の「push は sandbox 内では認証できない」) は、`-u` の有無や
    config と関係なく `fatal: failed to store: 100001` を出す。git は通信の成功後に、
    sandbox が注入した proxy URL の資格情報を credential helper に保存しようとする
    (`http.c` の `credential_approve(&proxy_auth)`) が、proxy のホストに当たる system の
@@ -24,6 +24,15 @@ upstream 設定の書き込みだけが `error: unable to write upstream branch 
 `git ls-remote --heads` には `refs/heads/` を付けた完全な ref を渡す。短い名前は ref の
 末尾一致になり、別ブランチの行を拾う (`git ls-remote --heads origin bump-actions` は
 `refs/heads/chore/bump-actions` を返す。`refs/heads/bump-actions` なら返さない)。
+
+## push は sandbox 内では認証できない
+
+`claude/settings.json` の `sandbox.filesystem.denyRead` に `~/Library/Keychains` が入っている (#588)。
+HTTPS の push の credential helper (`gh auth git-credential` と system の osxkeychain) は、sandbox 内で
+動くと Keychain を読めない。`git push --dry-run origin main` は、入れる前は exit 0、入れた後は
+`fatal: could not read Username for 'https://github.com': terminal prompts disabled` を出して exit 128 だった
+(2026-12-12)。push は user が自分の shell で打つ。`git push *` を `excludedCommands` に入れて逃がすことはしない
+(pre-push hook が sandbox の外で動くため)。
 
 ## 削除を拒否するパス
 
