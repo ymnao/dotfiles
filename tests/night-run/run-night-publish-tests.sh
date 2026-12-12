@@ -233,6 +233,23 @@ check "pr-github-oldbase: pending に残す" test -d "$PEND"
 check "pr-github-oldbase: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
 git -C "$REMOTE" update-ref refs/heads/main "$(git -C "$REMOTE" rev-parse main~1)"
 
+# 夜の後で default branch が .github/ を変えたら、候補は今の版と違う (古い workflow を持ち込む)
+new_case pr-github-moved-after
+add_pr docs/a.md
+w4="$C/work4"
+git clone -q "$REMOTE" "$w4"
+mkdir -p "$w4/.github"
+printf 'fixed\n' > "$w4/.github/ci.yml"
+git -C "$w4" add .github/ci.yml
+g -C "$w4" commit -q -m "ci"
+git -C "$w4" push -q origin HEAD:main
+run_publish 'y\n'
+check "pr-github-moved-after: 夜の後で default branch の .github/ が変わった候補は push しない" eq "$(night_ref)" ""
+check "pr-github-moved-after: PR を作らない" not gh_called "pr create"
+check "pr-github-moved-after: pending に残す" test -d "$PEND"
+check "pr-github-moved-after: 理由を出す" contains ".github/ が今の main と違う" "$C/out"
+git -C "$REMOTE" update-ref refs/heads/main "$(git -C "$REMOTE" rev-parse main~1)"
+
 # --- 3. 止めた理由 ---
 new_case failed-y
 add_failed '止めた理由\n'

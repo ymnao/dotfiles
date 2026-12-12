@@ -57,14 +57,22 @@ field() {
 }
 
 publish_pr() {
-  local branch url remote_base
+  local branch url
   if [[ "$touches_github" == 1 ]]; then
     echo "  .github/ が default branch と違うので push しない。d で捨てるか、手で確かめて公開する"
     return 1
   fi
   branch="night/${issue}-${stamp}"
-  remote_base="$(pgit_gh ls-remote "$GITHUB_URL/$repo.git" "refs/heads/$base" | cut -f 1)" || remote_base=""
-  if [[ -n "$remote_base" && "$remote_base" != "$(pgit rev-parse refs/remotes/origin/base)" ]]; then
+  # 夜の後で default branch が workflow を直した・消したときに、候補が古い版を持ち込まないよう、今の版とも比べる
+  if ! pgit_gh fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "+refs/heads/$base:refs/remotes/origin/now"; then
+    echo "  今の $base を取れないので push しない"
+    return 1
+  fi
+  if ! pgit diff --quiet --no-renames refs/remotes/origin/now refs/heads/candidate -- .github; then
+    echo "  .github/ が今の $base と違うので push しない。d で捨てるか、手で確かめて公開する"
+    return 1
+  fi
+  if [[ "$(pgit rev-parse refs/remotes/origin/now)" != "$(pgit rev-parse refs/remotes/origin/base)" ]]; then
     echo "  注意: $base は作った後に進んでいる。PR で衝突がないかを確かめる"
   fi
   # 同じ候補を打ち直したときは同じブランチに同じ commit を push するので、そのまま通る
