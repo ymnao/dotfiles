@@ -133,7 +133,8 @@ use_token() {
 ghb() {
   # token の寿命は 1 時間で、night-run.sh を待つ間 (最大 NIGHT_ISSUE_TIMEOUT_MIN) に切れるので、50 分で取り直す
   if [[ -n "$token_repo" && "$(( $(date +%s) - token_at ))" -ge 3000 ]]; then
-    use_token "$token_repo" || return 1
+    # 呼び側は gh の stderr を理由として読むので、取り直しの失敗の理由もそこへ出す
+    use_token "$token_repo" || { tail -n 1 "$tmp/token.err" >&2; return 1; }
   fi
   GH_TOKEN="$gh_token" gh "$@"
 }

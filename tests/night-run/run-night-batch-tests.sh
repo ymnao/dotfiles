@@ -140,6 +140,11 @@ cat > "$STUB/issue-token" <<'EOF'
 cat > /dev/null
 printf '%s\n' "$2" >> "$FIX/token.log"
 [ -z "${STUB_TOKEN_FAIL:-}" ] || { echo "night-run-gh-token: GET /repos/$2/installation: 404" >&2; exit 1; }
+# STUB_TOKEN_FAIL_AFTER=N: N 回目より後の発行を失敗させる (取り直しの失敗)
+if [ -n "${STUB_TOKEN_FAIL_AFTER:-}" ] && [ "$(wc -l < "$FIX/token.log")" -gt "$STUB_TOKEN_FAIL_AFTER" ]; then
+  echo "night-run-gh-token: POST /app/installations/1/access_tokens: 502" >&2
+  exit 1
+fi
 printf 'ghs_batch0123456789abcdef\nnight-bot[bot]\t1+night-bot[bot]@users.noreply.github.com\n'
 EOF
 printf 'Iv23test\n' > "$WORKDIR/client-id"
@@ -549,6 +554,14 @@ echo 1000 > "$FIX/epoch-step"
 run_batch
 check "token-refresh: 50 分を過ぎたら token を取り直す" test "$(grep -c '^ymnao/example$' "$FIX/token.log")" -ge 2
 check "token-refresh: 取り直しても着手する" ran "5 "
+
+new_case token-refresh-fail
+add_issue 5 OWNER 'docs/**'
+echo 1000 > "$FIX/epoch-step"
+run_batch STUB_TOKEN_FAIL_AFTER=1
+# gh のエラーと同じく、詳細は stderr (launchd.log) に出る
+check "token-refresh-fail: 取り直しに失敗した理由を stderr に" contains "access_tokens: 502" "$C/err"
+check "token-refresh-fail: その repo を飛ばしたことをログに" contains "PR を取れないので飛ばす" "$LOGF"
 
 # --- 6. 後始末 ---
 new_case leftover
