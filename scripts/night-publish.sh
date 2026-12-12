@@ -14,7 +14,8 @@
 # - 夜に作られた文字列 (PR の題と本文、止めた理由、変えたファイルの名前) は、issue の文面から誘導されて
 #   書かれたものとして扱う。コマンドの文字列に埋め込まず、ファイルか 1 つの引数で渡し、端末には制御文字を
 #   落として出す。ブランチ名はここで作る
-# - .github/ を変える PR の候補は push しない。push した時点で、agent が書いた workflow が Actions で動き、
+# - .github/ が夜に取った default branch と違う PR の候補は push しない。push した時点で、agent が書いた
+#   (または古い base から持ち込んだ) workflow が Actions で動き、
 #   YAML の permissions: で書き込みの token を受け取れるため
 #
 # exit: 0 = 公開に失敗したものが無い / 1 = 公開に失敗したものがある (pending に残る)
@@ -58,7 +59,7 @@ field() {
 publish_pr() {
   local branch url remote_base
   if [[ "$touches_github" == 1 ]]; then
-    echo "  .github/ を変えるので push しない。d で捨てるか、手で確かめて公開する"
+    echo "  .github/ が default branch と違うので push しない。d で捨てるか、手で確かめて公開する"
     return 1
   fi
   branch="night/${issue}-${stamp}"
@@ -112,7 +113,7 @@ for d in "$STATE_DIR"/pending/*; do
   touches_github=0
   if ! nc_valid_repo "$repo" || [[ ! "$issue" =~ ^[0-9]+$ ]] || [[ "$kind" != pr && "$kind" != failed ]]; then
     printf '\n=== %s ===\n' "$d"
-    problem="読めない結果"
+    problem="結果を読めない"
   elif [[ "$kind" == failed ]]; then
     printf '\n=== %s#%s ===\n' "$repo" "$issue"
     if [[ -f "$d/comment.md" ]]; then
@@ -135,7 +136,11 @@ for d in "$STATE_DIR"/pending/*; do
     else
       printf '題: %s\n' "$(show < "$rdir/scan/title.txt")"
       printf '本文: %s\n' "$rdir/pr-body.md"
-      pgit diff --stat --no-renames refs/remotes/origin/base...refs/heads/candidate | show
+    fi
+    if [[ -z "$problem" ]] && ! stat_out="$(pgit diff --stat --no-renames refs/remotes/origin/base...refs/heads/candidate)"; then
+      problem="変更を読めない"
+    elif [[ -z "$problem" ]]; then
+      printf '%s\n' "$stat_out" | show
       # Why not 名前の一覧を grep: git は非 ASCII を含むパスを引用符で囲んで出す。
       # Why not three-dot: 古い base の上に積んだ候補は、base より古い版の workflow を持ち込める
       rc=0

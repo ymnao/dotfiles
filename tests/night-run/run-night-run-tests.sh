@@ -194,6 +194,11 @@ material() {
 }
 case "${STUB_CLAUDE:-pr}" in
   pr | max_turns | hang | undeletable) commit "hello"; material ;;
+  pr-nonascii)
+    mkdir -p docs && printf 'x\n' > "docs/あ.md"
+    git add docs >&2 && git commit -q -m "feat: change" >&2
+    material
+    ;;
   pr-secret-file) commit "token=claude-tok"; material ;;
   pr-secret-message) commit "hello" "feat: ghs_night0123456789abcdef を足す"; material ;;
   pr-secret-body) commit "hello"; material "token は ghs_night0123456789abcdef" ;;
@@ -440,7 +445,8 @@ for name in settings.json CLAUDE.md hooks skills rules agents; do
 done
 check "pr: git の attributes を無いファイルへ向ける" has_line "	attributesFile = $WORK/git/attributes" "$RUN/git/config"
 check "pr: 中の git に credential helper を持たせない" not contains "git-credential" "$RUN/git/config"
-check "pr: commit の名前は App の bot の noreply" has_line "	email = 1+night-bot[bot]@users.noreply.github.com" "$RUN/git/config"
+check "pr: commit のメールは App の bot の noreply" has_line "	email = 1+night-bot[bot]@users.noreply.github.com" "$RUN/git/config"
+check "pr: commit の名前は App の bot" has_line "	name = night-bot[bot]" "$RUN/git/config"
 # pending への登録 (公開は朝に night-publish.sh が行う)
 check "pr: PR の候補として pending に登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
 check "pr: pending に repo と issue" eq "$(cat "$PEND/repo" "$PEND/issue" 2>/dev/null | tr '\n' ' ')" "ymnao/example 42 "
@@ -529,6 +535,10 @@ if [ -x "$REPO_ROOT/node_modules/.bin/secretlint" ]; then
   check "real-secretlint-key: commit に足した private key は本物の secretlint が拾って exit 2" eq "$RC" 2
   check "real-secretlint-key: 何も公開しない" published_nothing
 fi
+run_case pr-nonascii STUB_CLAUDE=pr-nonascii LC_ALL=en_US.UTF-8
+check "pr-nonascii: exit 0" eq "$RC" 0
+check "pr-nonascii: 非 ASCII のパスも引用符で囲まずに files.txt に書く" eq "$(cat "$PEND/files.txt" 2>/dev/null)" "docs/あ.md"
+
 run_case pr-gitfile STUB_CLAUDE=pr-gitfile
 check "pr-gitfile: bundle でない head.bundle は取り込まずに exit 2" eq "$RC" 2
 check "pr-gitfile: 何も公開しない" published_nothing

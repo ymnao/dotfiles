@@ -9,7 +9,7 @@ set -euo pipefail
 #      agent-ready を外す。n は何もしない、d は pending から消すだけ。打ち直しは同じブランチに push する
 #   2. .github/ を変える候補は y でも push しない
 #   3. 止めた理由: y でコメントして agent-failed に付け替える。コメントに失敗したら pending に残す
-#   4. 夜に作られた文字列: 端末に制御文字を出さない。形の違う pending は gh を打たずに飛ばす
+#   4. 夜に作られた文字列: 端末に制御文字を出さない。形の違う・材料の欠けた pending は gh を打たず、d で捨てられる
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -170,6 +170,13 @@ check "pr-d: push しない" eq "$(night_ref)" ""
 check "pr-d: gh を打たない" absent "$C/log/gh.log"
 check "pr-d: pending から消す" absent "$PEND"
 
+new_case pr-label-exists
+add_pr docs/a.md
+run_publish 'y\n' STUB_GH_FAIL="label create"
+check "pr-label-exists: ラベルが既にあっても exit 0" eq "$RC" 0
+check "pr-label-exists: PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
+check "pr-label-exists: pending から消す" absent "$PEND"
+
 new_case pr-create-fail
 add_pr docs/a.md
 run_publish 'y\n' STUB_GH_FAIL="pr create"
@@ -200,13 +207,14 @@ run_publish 'y\n'
 check "pr-github: .github/ を変える候補は push しない" eq "$(night_ref)" ""
 check "pr-github: PR を作らない" not gh_called "pr create"
 check "pr-github: pending に残す" test -d "$PEND"
-check "pr-github: 理由を出す" contains ".github/ を変える" "$C/out"
+check "pr-github: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
 
 new_case pr-github-nonascii
 add_pr '.github/workflows/あ.yml'
 run_publish 'y\n'
 check "pr-github-nonascii: 非 ASCII の名前でも .github/ を変える候補は push しない" eq "$(night_ref)" ""
 check "pr-github-nonascii: pending に残す" test -d "$PEND"
+check "pr-github-nonascii: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
 
 # default branch が .github/ を直した後でも、古い base の上に積んだ候補は古い版の workflow を持ち込む
 new_case pr-github-oldbase
@@ -221,6 +229,8 @@ git -C "$w3" push -q origin HEAD:main
 git -C "$ST/runs/$RUN_ID/publish.git" fetch -q "$REMOTE" "refs/heads/main:refs/remotes/origin/base"
 run_publish 'y\n'
 check "pr-github-oldbase: base と .github/ が違う候補は push しない" eq "$(night_ref)" ""
+check "pr-github-oldbase: pending に残す" test -d "$PEND"
+check "pr-github-oldbase: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
 git -C "$REMOTE" update-ref refs/heads/main "$(git -C "$REMOTE" rev-parse main~1)"
 
 # --- 3. 止めた理由 ---
@@ -276,6 +286,13 @@ rm -rf "$ST/runs"
 run_publish 'd\n'
 check "missing-run: 材料が無い候補も d で捨てられる" absent "$PEND"
 check "missing-run: gh を打たない" absent "$C/log/gh.log"
+
+new_case missing-ref
+add_pr docs/a.md
+git -C "$ST/runs/$RUN_ID/publish.git" update-ref -d refs/heads/candidate
+run_publish 'd\n'
+check "missing-ref: 変更を読めない候補でも落ちない" eq "$RC" 0
+check "missing-ref: d で捨てられる" absent "$PEND"
 
 new_case bad-run
 add_pr docs/a.md

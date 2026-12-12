@@ -467,7 +467,7 @@ prepare_pr() {
   fi
   # 変えたファイルは night-batch.sh が次の夜の重なりの判定に使う。rename は元と先の両方を数える
   # -z: 非 ASCII を含むパスを引用符で囲まずに出させる (重なりの判定は生のパスで glob を当てる)
-  if ! pgit diff --name-only -z --no-renames refs/remotes/origin/base...refs/heads/candidate | tr '\0' '\n' \
+  if ! pgit diff --name-only -z --no-renames refs/remotes/origin/base...refs/heads/candidate | LC_ALL=C tr '\0' '\n' \
     > "$scan/files.txt"; then
     prepare_error="変えたファイルの一覧を取れなかった"
     return 1
