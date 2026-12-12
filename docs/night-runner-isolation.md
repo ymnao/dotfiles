@@ -150,7 +150,39 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
 | 用途 | 中に渡すもの | 外の置き場と使い方 |
 |---|---|---|
 | claude の認証 | 実行ごとの偽の token (`CLAUDE_CODE_OAUTH_TOKEN`) と、中継の URL (`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`) | `claude setup-token` で発行した token。login keychain の service `night-run.claude-oauth-token`。中継 (`scripts/lib/night-run-relay.mjs`) が stdin で受け取る |
-| GitHub | 何も渡さない (public な repo の clone は認証が要らない) | 対象 repo だけに絞った fine-grained PAT (Contents・Pull requests・Issues の write)。service `night-run.gh-token`。外の `gh` と push に 1 コマンドずつ前置きで渡す |
+| GitHub | 何も渡さない (public な repo の clone は認証が要らない) | 読み取り専用の GitHub App (#567)。秘密鍵を base64 にした 1 行を login keychain の service `night-run.github-app-key` に、Client ID を `~/.config/night-run/github-app-client-id` に置く。`scripts/lib/night-run-gh-token.mjs` が repo ごとに installation token (Contents・Pull requests・Issues の read、寿命 1 時間) を発行し、外の `gh` に 1 コマンドずつ前置きで渡す |
+
+### 夜は GitHub に書き込まない
+
+夜のランナーは、書き込める資格情報を持たない (#567、2026-12-12 決定)。push・PR の作成・issue へのコメントとラベルは、
+朝に user が `night-publish` (fish の関数。中身は `scripts/night-publish.sh`) で、結果を 1 件ずつ確かめてから
+user の `gh` で行う。
+
+| 持ち物 | 置き場 | 盗まれたらできること |
+|---|---|---|
+| 夜の App の token | ランナーのシェル変数だけ (`srt` の中には渡さない) | 処理中の repo 1 つを 1 時間読める |
+| App の秘密鍵 | login keychain (`night-run.github-app-key`) | App を入れた repo を読める。権限は App の設定で決まり、鍵では広げられない (推定) |
+| user の `gh` の token | keyring (`gh:github.com`)。使うのは朝の `night-publish` だけ | push・PR・workflow の変更まで。夜のランナーとは別に扱う |
+
+- 2026-12-12 に、この App の token で読み取り (repo・issues・pulls・`.claude/night.conf`) が 200 を返し、
+  `git push`・issue へのコメント・ラベルの付与が拒否されることを実機で確かめた (コメントとラベルは 403。push は
+  失敗したことだけを見ており、拒否の理由は見ていない)。回数の上限は 5000 回/時だった
+- 選んだ理由: GitHub は長く動かす自動化に PAT ではなく App を勧め (<https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/deciding-when-to-build-a-github-app>)、
+  token を持たない形は匿名の上限 (IP ごとに 60 回/時。<https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api>) に当たる。
+  書き込める App と ruleset で merge だけを止める形は、鍵が盗まれると push と PR の作成ができる
+- 夜の結果は `~/.local/state/night-run/pending/<owner>__<repo>-<issue>/` に置く。PR の候補 (`kind` が `pr`) は
+  run の id・default branch・変えたファイルを持ち、照合済みの `publish.git`・`scan/title.txt`・`pr-body.md` は
+  実行ディレクトリ (`runs/<id>/`) に残す。止めた理由 (`kind` が `failed`) は `comment.md` を持つ
+- 処理中の印は `~/.local/state/night-run/wip/` に置く (以前は `agent-wip` ラベル)。pending のある issue は、朝に
+  公開か破棄をするまで次の夜に拾わない。pending の PR の候補は、open PR の上限と変えたファイルの重なりの判定に数える
+- `night-publish` は `y` で公開して pending から消し、`n` で残し、`d` で消す (issue は `agent-ready` のままなので、
+  次の夜にまた拾う)。夜に作られた文字列 (題・本文・理由・ファイル名) は issue の文面から誘導されて書かれたものと
+  して扱い、コマンドの文字列に埋め込まずファイルか 1 つの引数で渡し、端末には制御文字を落として出す
+- `.github/` を変える PR の候補は、`y` でも push しない。push した時点で agent が書いた workflow が Actions で動き、
+  YAML の `permissions:` で既定の read (2026-12-12 の `gh api repos/ymnao/dotfiles/actions/permissions/workflow`) を
+  超えて書き込みの token を受け取れるため (推定)
+- merge は user が PR を読んでから行う。`claude/hooks/` などは `~/.claude` に symlink で配線されるので、merge して
+  pull した変更は user の権限で動く。夜を読み取り専用にしても、この関門は残る
 
 - 中継は `srt` の外で動き、`Authorization` が偽の token のリクエストだけを、ヘッダーを本物に差し替えて
   `api.anthropic.com` へ送る。通すのは POST の `/v1/messages` と `/v1/messages/count_tokens` だけ。
@@ -164,9 +196,10 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
 - bundle は、取り込む前に bundle であること (`git bundle verify`) を、push の前に default branch と履歴がつながること
   (`git merge-base`) を確かめる。`git fetch` は bundle でないファイル (`gitdir: <path>` の 1 行) も repo として読み、
   手元の別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)
-- 公開するのは、claude が終了コード 0 と `subtype: success` で終わった回だけ。上限・異常終了・結果を写せなかった回は
-  何も公開しない
-- 公開するブランチは `night/<issue>-<UTC 時刻>`。AGENTS.md のブランチ名の型の例外で、ランナーが作ったと分かるようにする
+- PR の候補にするのは、claude が終了コード 0 と `subtype: success` で終わった回だけ。上限・異常終了・結果を写せなかった回・
+  `srt` の中から書けたものを消しきれなかった回 (実行ディレクトリごと開けなくするので、朝に読めない) は候補にしない
+- 公開するブランチは `night/<issue>-<UTC 時刻>`。AGENTS.md のブランチ名の型の例外で、ランナーが作ったと分かるようにする。
+  `night-publish` が run の id から作る
 - agent は `gh` を打たないので、PR の作成と本文に掛かる hook (`require-simplify-before-pr`・`verify-ci-before-pr`・
   `lint-gh-body`) は夜間の PR に掛からない。`/simplify` とレビューを回したかは PR の evidence を user が merge の前に
   読んで確かめ、CI は PR の上で見る
@@ -179,18 +212,19 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
   blob ごとの生のファイルにして掛ける (`git log -p` の形では行頭の `+` のせいで複数行の private key が当たらない。
   2026-11-30 に使い捨ての鍵で確認)。secretlint の無効化の指示文 (`secretlint-` に `disable` などが続くもの) を含むものは
   当たりにする (preset の filter-comments は記法を問わずそこから先を照合しない)。どれかに当たるか、照合そのものが
-  失敗したら何も公開せず、理由だけをコメントして `agent-failed` を付ける。
+  失敗したら PR の候補にせず、止めた理由だけを pending に登録する (朝に `night-publish` がコメントして `agent-failed` を付ける)。
   dotfiles では GitHub の push protection も有効 (2026-11-29 に `gh api` の `secret_scanning_push_protection` で確認)
 - `scripts/night-run.sh` が `security find-generic-password -s <service> -w` で読む。無人で読めるのは、
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
-- commit の名前とメールは、PAT の user の login と noreply アドレス (`<id>+<login>@users.noreply.github.com`) にする
+- commit の名前とメールは、App の bot の login と noreply アドレス (`<id>+<slug>[bot]@users.noreply.github.com`) にする。
+  agent が書いた commit を user のものと見分けるため
 - login keychain に置くと、対話セッションの agent からも `security` で読まれうる (推定)。組み込み sandbox を
   有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
   (2026-11-25、存在の確認だけで値は読んでいない)。日常の `gh` の token と同じ条件なので、#560 で扱う
-- 日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` は使わない。push は HTTPS と PAT で行う
-- **PAT では merge を権限で止められない**。中の agent は token を持たないので merge できず、外のスクリプトは
-  merge を打たない。ただ PAT 自体は merge できる (fine-grained PAT では push も PR の merge も Contents の write)
-  ので、ランナーの ID を分けて ruleset で止めるのは #567
+- 夜のランナーは、日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` を使わない。朝の `night-publish` は
+  user の `gh` で push する (`credential.helper=!gh auth git-credential`)
+- 以前は書き込みのできる fine-grained PAT (`night-run.gh-token`) を夜通し持っており、PAT では merge を権限で
+  止められなかった。#567 で読み取り専用の App に替え、夜の書き込みをやめた
 
 ## 通信先
 
@@ -263,7 +297,8 @@ brew services と同じく symlink ではなくコピーにして、repo のテ�
 - 起動するのは dotfiles の作業ツリーのその時点のファイルなので、夜にチェックアウトしているブランチの版が走る
 - 翌朝はまず `~/.local/state/night-run/launchd.log` を見る。launchd が `night-batch.sh` の stdout と stderr をここへ
   書くので、判定の行 (`latest.log` と同じもの) に加えて、Keychain の読み出しなど `die` で止まった理由と `gh` のエラーの
-  詳細もここにしか残らない (ローテートしない)。`night-run.sh` の出力は `latest.log` にだけ入る
+  詳細もここにしか残らない (ローテートしない)。`night-run.sh` の出力は `latest.log` にだけ入る。
+  その後で `night-publish` を打ち、夜の結果を 1 件ずつ公開する (「夜は GitHub に書き込まない」)
   (時間帯の外とロック中の回は `latest.log` を張り替えない)
 - テンプレート・PATH・dotfiles の場所を変えたら `make link` を打ち直し、読み込み済みなら `bootout` してから
   `bootstrap` し直す
@@ -276,8 +311,8 @@ launchctl bootstrap gui/(id -u) ~/Library/LaunchAgents/local.dotfiles.night-run.
 ```
 
 昼に `launchctl kickstart gui/(id -u)/local.dotfiles.night-run` を打ち、`launchd.log` の末尾に「時間帯 (1〜6 時) の外
-なので何もしない」が出れば、launchd からの起動と、`jq` が PATH で見つかるところまでは通っている。Keychain と `gh` は
-時間帯の中でしか通らないので、`~/.config/night-run/repos` に `agent-ready` の issue が無い repo だけを書いた晩の
+なので何もしない」が出れば、launchd からの起動と、`jq` が PATH で見つかるところまでは通っている。Keychain・
+App の token の発行・`gh` は時間帯の中でしか通らないので、`~/.config/night-run/repos` に `agent-ready` の issue が無い repo だけを書いた晩の
 `launchd.log` で確かめる。止めるときは `launchctl bootout gui/(id -u)/local.dotfiles.night-run` の後に
 `launchctl disable gui/(id -u)/local.dotfiles.night-run` する。
 
@@ -311,12 +346,12 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
 - 起動の形 (#559 で issue 1 件分、#560 で 1 晩分を実装): LaunchAgent (#432 の決定のまま) → `scripts/night-batch.sh`
-  (時間帯の判定・ロック・残った `work/` と `agent-wip` の後始末・repo ごとの `.claude/night.conf` を default branch から
-  読む・選定・`agent-wip` の付け外し。対象 repo は `~/.config/night-run/repos` に `owner/repo` で書く。#432 の
+  (時間帯の判定・ロック・残った `work/` と処理中の印の後始末・repo ごとの App の token の発行と `.claude/night.conf` を
+  default branch から読む・選定・処理中の印の置き外し。対象 repo は `~/.config/night-run/repos` に `owner/repo` で書く。#432 の
   「1 行 1 パス」から変えたのは、clone を GitHub から取るのでチェックアウトが要らず、conf を作業中のブランチの状態に
   左右させないため) → issue ごとに `scripts/night-run.sh` (`srt` の外で、
-  資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・push と PR の作成・止まったときの
-  `agent-failed`) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
+  資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・PR の候補か止めた理由の pending への登録)
+  → 朝に user が `night-publish` で push・PR の作成・コメントとラベル (#567) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
   (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
   LaunchAgent の plist と配線は「LaunchAgent (#560)」
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
@@ -338,6 +373,8 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
   規則に乗っている)
 - macOS を上げたとき: 同じく 1〜8 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
 - clone と依存の取得が夜の処理を圧迫したとき: worktree と `denyWrite` の形を再評価する
-- merge を権限で止める形 (ランナーの GitHub の ID を分けて ruleset で承認を必須にする) は #567 で決める
+- 夜に GitHub へ書き込む必要が出たとき (朝の `night-publish` が手間になったときなど): 書き込める ID を夜に持たせる前に、
+  「夜は GitHub に書き込まない」の表 (盗まれたらできること) を作り直し、merge を ruleset で止める形と合わせて決める
+- user の `gh` の token が対話セッションの agent から読める件を塞いだとき: `night-publish` が使う資格情報も見直す
 - 夜間に並列で動かす (#511) とき、または対象 repo の信頼度が下がる (第三者の issue を
   `agent-ready` にする) とき: VM を再評価する

@@ -5,27 +5,31 @@
 #   night-run.sh <owner/repo> <issue>
 #   night-run.sh --print-srt-settings <owner/repo> <issue>
 #
-# 流れ: Keychain から資格情報を読む → issue を取って実行ディレクトリに書く → Claude の認証の中継を起動する →
+# 流れ: Keychain から資格情報を読み、読み取り専用の GitHub App の token をこの repo だけに発行する →
+# issue を取って実行ディレクトリに書く → Claude の認証の中継を起動する →
 # srt の中で GitHub から clone して claude -p を 1 回起動する (scripts/lib/night-run-inner.sh) →
-# 中が書いた結果 (commit の bundle と PR の題と本文、または止めた理由) を秘密と照合してから、外で push と
-# PR の作成、または issue へのコメントと agent-failed の付与を行う → 消費量を usage.tsv に足す
+# 中が書いた結果 (commit の bundle と PR の題と本文、または止めた理由) を秘密と照合してから、PR の候補か
+# issue へのコメントの材料として pending に登録する → 消費量を usage.tsv に足す
 #
+# - GitHub には書き込まない (書き込める資格情報を持たない)。push・PR の作成・issue へのコメントとラベルは、
+#   朝に user が scripts/night-publish.sh で pending から行う (#567)
 # - srt の中には秘密を渡さない。claude には偽の token だけを渡し、中継 (scripts/lib/night-run-relay.mjs) が
-#   ヘッダーだけを本物に差し替える。GitHub の token は渡さず、GitHub への書き込みはすべてここで行う
+#   ヘッダーだけを本物に差し替える。GitHub の token も渡さない
 #   (理由は docs/night-runner-isolation.md の「資格情報」)
 # - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
 #   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
-#   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
+#   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。
+#   PR の候補は、朝に night-publish.sh が publish.git・scan/title.txt・pr-body.md を読んで公開する。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 #   (消せないものが残ったら、最後に実行ディレクトリを chmod 000 にする)
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
 #   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は github.com だけ)
 #
-# exit: 0 = PR ができた / 2 = issue に agent-failed が付いた / 1 = 起動できなかった (stderr を見る) /
-#       3 = 走ったが、issue へのコメントか agent-failed の付与ができなかった
+# exit: 0 = PR の候補を pending に登録した / 2 = 止めた理由を pending に登録した / 1 = 起動できなかった (stderr を見る) /
+#       3 = 走ったが、pending に登録できなかった
 #
 # 依存: bash 3.2+ / jq / gh / git / node / security (macOS) / claude-night/ に pnpm install した srt /
 #       dotfiles に pnpm install した secretlint
@@ -45,7 +49,6 @@ SECRETLINT_BIN="${NIGHT_SECRETLINT_BIN:-$DOTFILES_DIR/node_modules/.bin/secretli
 # NIGHT_GITHUB_URL はテストが手元の bare repo を GitHub の代わりにするためのもの
 GITHUB_URL="${NIGHT_GITHUB_URL:-https://github.com}"
 KC_CLAUDE="night-run.claude-oauth-token"
-KC_GH="night-run.gh-token"
 MAX_TURNS="${NIGHT_MAX_TURNS:-200}"
 TIMEOUT_MIN="${NIGHT_ISSUE_TIMEOUT_MIN:-120}"
 # NIGHT_RUN_TIMEOUT_SEC / NIGHT_RUN_KILL_GRACE_SEC はテストが秒単位で止めるためのもの
@@ -159,14 +162,16 @@ claude_bin="$(resolve_link "$claude_bin")"
 # 秘密はシェル変数にだけ置き、export しない。外の gh には 1 コマンドずつ前置きで渡す
 claude_token="$(security find-generic-password -s "$KC_CLAUDE" -w)" \
   || die "Keychain に $KC_CLAUDE が無い"
-gh_token="$(security find-generic-password -s "$KC_GH" -w)" \
-  || die "Keychain に $KC_GH が無い"
 # Why not 値をそのまま使う: 前後に空白などが混じると、認証は通っても公開前の完全一致の照合だけが外れる
 valid_token() {
   local LC_ALL=C
   [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]]
 }
-valid_token "$claude_token" && valid_token "$gh_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
+valid_token "$claude_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
+# 読み取り専用。srt の中には渡さず、issue を読むのと公開前の照合にだけ使う
+issued="$(nc_issue_token "$repo")" || die "GitHub App の token を発行できない"
+IFS=$'\t' read -r gh_token bot_login bot_email <<<"$issued"
+unset issued
 
 # srt と外の gh / git は、何も書かれない空の cwd/ で動かす。
 # Why not clone の祖先や tmp/: srt は cwd の配下の **/.git/config と **/.git/hooks/** を必ず書き込み禁止にする
@@ -174,11 +179,6 @@ valid_token "$claude_token" && valid_token "$gh_token" || die "Keychain の toke
 # また agent が書ける場所を srt の外のランナーの cwd にしない
 cd "$run/cwd"
 
-identity="$(GH_TOKEN="$gh_token" gh api user --jq '"\(.login)\t\(.id)+\(.login)@users.noreply.github.com"')" \
-  || die "GH_TOKEN で gh api user が通らない"
-IFS=$'\t' read -r gh_login gh_email <<EOF
-$identity
-EOF
 default_branch="$(GH_TOKEN="$gh_token" gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)" \
   || die "gh repo view が失敗した"
 valid_branch "$default_branch" || die "default branch の名前を扱えない: $default_branch"
@@ -205,11 +205,12 @@ rm -f "$run/issue/raw.json" "$run/issue/timeline-raw.json"
 
 # git は srt の中で ~/.gitconfig と ~/.config/git/{attributes,ignore} を読めず警告を出す。global の設定を
 # この実行ディレクトリへ向け、attributes と ignore の既定 (XDG の下) を無いファイルへ差し替える。
-# 中は GitHub に書き込まないので、credential.helper は空にして継承も切る
+# 中は GitHub に書き込まないので、credential.helper は空にして継承も切る。
+# commit の作者は App の bot にして、agent が書いた commit を user のものと見分けられるようにする
 cat > "$run/git/config" <<EOF
 [user]
-	name = $gh_login
-	email = $gh_email
+	name = $bot_login
+	email = $bot_email
 [core]
 	attributesFile = $run/git/attributes
 	excludesFile = $run/git/ignore
@@ -238,7 +239,7 @@ cat > "$run/CONDITIONS.md" <<EOF
 - run: ${run_id}
 
 この環境は GitHub に書き込めない (token を持たない)。push・PR の作成・issue へのコメントとラベルは、
-終了後にランナーが結果の置き場のファイルから行う。
+結果の置き場のファイルから、朝に user が確かめてから行う。
 
 Bash の cwd は clone。\`cd\`・\`git -C\` を付けず、パイプや \`;\` \`&&\` でつながずに 1 コマンドずつ打つ。
 skill の手順にあるコマンドは、\`~/...\` のパスを含めて書かれた形のまま打つ (展開したパスや、clone・設定の置き場のパスに書き換えない)。
@@ -410,11 +411,11 @@ pgit() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$run/publish.git" "$@"
 }
 
-# bundle を外の bare repo に取り込み、照合してから push して PR を作る。PR の URL は $run/scan/pr-url に書く。
-# 失敗の理由は $publish_error に入れる (コメントに書くため。サブシェルで呼ばない)
-publish_error=""
-publish_pr() {
-  local branch="night/${issue}-${stamp}" title body="$run/pr-body.md" scan="$run/scan"
+# bundle を外の bare repo に取り込んで照合し、PR の候補の材料を $run/pending-src に置く。
+# 失敗の理由は $prepare_error に入れる (コメントに書くため。サブシェルで呼ばない)
+prepare_error=""
+prepare_pr() {
+  local title body="$run/pr-body.md" scan="$run/scan"
   mkdir -p "$scan"
   mkdir -p "$run/publish.git"
   # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
@@ -425,11 +426,11 @@ publish_pr() {
     && pgit bundle verify --quiet "$run/result/head.bundle" \
     && pgit fetch --quiet --no-tags "$run/result/head.bundle" "HEAD:refs/heads/candidate" \
     && pgit merge-base refs/remotes/origin/base refs/heads/candidate > /dev/null; } 2> "$scan/git.log"; then
-    publish_error="中が作った commit を取り込めなかった (bundle でないか、default branch と履歴がつながらない)"
+    prepare_error="中が作った commit を取り込めなかった (bundle でないか、default branch と履歴がつながらない)"
     return 1
   fi
   if [[ -z "$(pgit rev-list -n 1 refs/remotes/origin/base..refs/heads/candidate)" ]]; then
-    publish_error="default branch から進んだ commit が無い"
+    prepare_error="default branch から進んだ commit が無い"
     return 1
   fi
   # commit・tree・blob の生の中身を全部並べる (バイナリのファイルや commit の作者欄も照合に入れる)。
@@ -441,51 +442,42 @@ publish_pr() {
     && pgit cat-file --batch < "$scan/objects.list" > "$scan/objects.bin" \
     && pgit cat-file --batch-check='%(objecttype) %(objectname)' < "$scan/objects.list" > "$scan/objects.types" \
     && pgit log -p --format=fuller refs/remotes/origin/base..refs/heads/candidate > "$scan/log.txt"; }; then
-    publish_error="照合する内容を取り出せなかった"
+    prepare_error="照合する内容を取り出せなかった"
     return 1
   fi
   while read -r type sha; do
     [[ "$type" == blob ]] || continue
-    pgit cat-file blob "$sha" > "$scan/blobs/$sha.txt" || { publish_error="照合する内容を取り出せなかった"; return 1; }
+    pgit cat-file blob "$sha" > "$scan/blobs/$sha.txt" || { prepare_error="照合する内容を取り出せなかった"; return 1; }
     blobs+=("$scan/blobs/$sha.txt")
   done < "$scan/objects.types"
   title="$(head -n 1 "$run/result/pr-title.txt" | LC_ALL=C tr -d '\000-\037\177')"
   [[ -n "$title" ]] || title="night-run: ${repo}#${issue}"
   if ! { printf '%s\n' "$title" > "$scan/title.txt" \
     && { cat "$run/result/pr-body.md"; printf '\n\nCloses #%s\n' "$issue"; } > "$body"; }; then
-    publish_error="PR の題と本文を書けなかった"
+    prepare_error="PR の題と本文を書けなかった"
     return 1
   fi
-  # gh に渡す題は、照合したファイルから読み直す
-  title="$(cat "$scan/title.txt")"
-  # 長すぎる題は push の後の gh pr create で落ちるので、push の前に止める (上限はバイト数で見る)
+  # 朝の gh pr create に渡す題は、照合した scan/title.txt から読む。
+  # 長すぎる題は push の後の gh pr create で落ちるので、ここで止める (上限はバイト数で見る)
   if [[ "$(LC_ALL=C wc -c < "$scan/title.txt")" -gt 500 ]]; then
-    publish_error="PR の題が長すぎる"
+    prepare_error="PR の題が長すぎる"
     return 1
   fi
   if contains_secret "$scan/objects.bin" "$scan/log.txt" "$scan/title.txt" "$body" ${blobs[@]+"${blobs[@]}"}; then
-    publish_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
+    prepare_error="公開前の照合で秘密に当たる内容が見つかったので、公開しなかった"
     return 1
   fi
-  if ! GH_TOKEN="$gh_token" pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-    push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch" 2> "$scan/push.log"; then
-    publish_error="push に失敗した"
+  # 変えたファイルは night-batch.sh が次の夜の重なりの判定に使う。rename は元と先の両方を数える
+  if ! pgit diff --name-only --no-renames refs/remotes/origin/base...refs/heads/candidate > "$scan/files.txt"; then
+    prepare_error="変えたファイルの一覧を取れなかった"
     return 1
   fi
-  if ! GH_TOKEN="$gh_token" gh pr create --repo "$repo" --base "$default_branch" --head "$branch" \
-    --title "$title" --body-file "$body" > "$scan/pr-url" 2> "$scan/pr-create.log"; then
-    publish_error="PR を作れなかった (ブランチ ${branch} は push 済み)"
-    return 1
-  fi
-  # agent-pr は night-batch.sh が数える印。
-  # Why not gh pr create --label: ラベルが無い repo では、push の後で PR の作成ごと落ちる (単体で打ったとき)
-  GH_TOKEN="$gh_token" gh pr edit "$(tail -n 1 "$scan/pr-url")" --repo "$repo" --add-label agent-pr \
-    > /dev/null 2> "$scan/pr-label.log" \
-    || printf 'night-run: PR に agent-pr を付けられなかった (%s)\n' "$scan/pr-label.log" >&2
+  mkdir -p "$run/pending-src" && printf 'pr\n' > "$run/pending-src/kind" && printf '%s\n' "$run_id" > "$run/pending-src/run" \
+    && printf '%s\n' "$default_branch" > "$run/pending-src/base" && cp "$scan/files.txt" "$run/pending-src/files.txt" \
+    || { prepare_error="PR の候補を登録できなかった"; return 1; }
 }
 
 status=0
-pr_url=""
 reason=""
 outcome="unknown"
 comment_extra=""
@@ -507,41 +499,48 @@ elif [[ -f "$run/result/dev-failed.md" ]]; then
     reason="/dev が止めた理由をコメントにできなかった"
   fi
 elif [[ -f "$run/result/head.bundle" && -f "$run/result/pr-title.txt" && -f "$run/result/pr-body.md" ]]; then
-  if publish_pr; then
-    pr_url="$(tail -n 1 "$run/scan/pr-url")"
+  if [[ "$scrubbed" != 1 ]]; then
+    # 終了時に実行ディレクトリごと開けなくするので、朝に publish.git を読めない
+    reason="srt の中から書けたものを消しきれなかった。何も公開していない"
+  elif prepare_pr; then
     outcome="pr"
   else
-    reason="$publish_error"
+    reason="$prepare_error"
   fi
 else
   reason="PR の材料 (bundle と題と本文) も、/dev が止めた理由も無いまま終わった (終了コード ${rc}、result の subtype ${subtype})"
 fi
 
-mark_failed() {
-  GH_TOKEN="$gh_token" gh issue comment "$issue" --repo "$repo" --body-file "$1" >/dev/null \
-    || { printf 'night-run: issue へのコメントに失敗した\n' >&2; status=1; }
-  GH_TOKEN="$gh_token" gh issue edit "$issue" --repo "$repo" --add-label agent-failed >/dev/null \
-    || { printf 'night-run: agent-failed の付与に失敗した\n' >&2; status=1; }
+# 止めた理由は、朝に night-publish.sh が issue へのコメントにして agent-failed を付ける
+add_failed() {
+  # PR の候補の材料を途中まで置いた回もある
+  rm -rf "$run/pending-src"
+  mkdir -p "$run/pending-src" && printf 'failed\n' > "$run/pending-src/kind" && cp "$1" "$run/pending-src/comment.md" \
+    || status=1
 }
-
 if [[ -n "$reason" ]]; then
   outcome="runner-failed"
   printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$reason" "$run_id" \
     > "$run/failure-comment.md"
-  mark_failed "$run/failure-comment.md"
+  add_failed "$run/failure-comment.md"
 elif [[ -n "$comment_extra" ]]; then
-  mark_failed "$comment_extra"
+  add_failed "$comment_extra"
 fi
+if [[ "$status" == 0 ]] && ! nc_add_pending "$repo" "$issue" "$run/pending-src"; then
+  status=1
+fi
+[[ "$status" == 0 ]] || printf 'night-run: 結果を pending に登録できなかった\n' >&2
 
 usage="$STATE_DIR/usage.tsv"
 if [[ ! -e "$usage" ]]; then
   printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
 fi
+# pr_url の列は、公開を朝に移した (#567) ので空のまま。列の位置は前の行とそろえて残す
 jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
-  --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg pr "$pr_url" --arg run "$run_id" \
-  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, $pr, $run] | map(tostring) | @tsv' \
+  --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" \
+  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, "", $run] | map(tostring) | @tsv' \
   <<<"$result" >> "$usage"
 
-printf 'night-run: %s#%s → %s%s (run: %s)\n' "$repo" "$issue" "$outcome" "${pr_url:+ $pr_url}" "$run_id"
+printf 'night-run: %s#%s → %s (run: %s)\n' "$repo" "$issue" "$outcome" "$run_id"
 [[ "$status" == 0 ]] || exit 3
 [[ "$outcome" == "pr" ]] || exit 2

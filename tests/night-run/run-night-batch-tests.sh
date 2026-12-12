@@ -7,12 +7,13 @@ set -euo pipefail
 #   1. lib: glob の近似 (**/ の 0 段、. の字どおり、広めにしかずれない)、時間帯、night.conf の読み取りと拒否、
 #      ブロックの抽出と指紋 (コメントの値との照合)
 #   2. 起動の判定: 時間帯の外・ロック中は何もしない。死んだ pid のロックは取り直す。ログと latest.log
-#   3. 選定: 作者の権限・blocked-by・agent-pr の PR との重なり・open PR の上限・NIGHT_HOT_FILES・番号順
-#   4. 指紋: 一致しなければ着手せずに agent-failed、次の候補へ進む
-#   5. ラベル: 着手時に agent-wip、終了後に agent-wip と agent-ready を外す。agent-pr が無ければ作る。
-#      残った agent-wip は PR が無ければ付け替える
+#   3. 選定: 作者の権限・blocked-by・agent-pr の PR と pending の PR の候補との重なり・open PR の上限・
+#      NIGHT_HOT_FILES・番号順・未公開の結果がある issue を飛ばす
+#   4. 指紋: 一致しなければ着手せずに止めた理由を pending に登録し、次の候補へ進む
+#   5. 印: GitHub に書き込まない。着手時に wip/ に印を置き、終了後に消す。残った印は、結果が無ければ
+#      途中で終わったとして pending に登録する。token は repo ごとに発行し、寿命の前に取り直す
 #   6. 後始末: 死んだ回の work/ を runs/ へ移して clone などを消す。生きている回は残す
-#   7. night-run.sh が exit 1 なら agent-ready に戻し、exit 3 なら agent-failed を付けて、夜を打ち切る
+#   7. night-run.sh が exit 1 なら印を消し、exit 3 なら印を残して、夜を打ち切る
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -130,34 +131,33 @@ STUB="$WORKDIR/stub"
 mkdir -p "$STUB"
 cat > "$STUB/security" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in *night-run.gh-token*) printf 'gh-tok\n' ;; *) exit 44 ;; esac
+case "$*" in *night-run.github-app-key*) printf 'app-key-base64\n' ;; *) exit 44 ;; esac
 EOF
 
-# gh のスタブ。$FIX の下のファイルを返し、ラベルの付け外しを $FIX/state の下に残す。
-# agent-ready の一覧は、外したものを除いて返す
+# token の発行のスタブ: 呼ばれた repo を 1 行ずつ控える
+cat > "$STUB/issue-token" <<'EOF'
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s\n' "$2" >> "$FIX/token.log"
+[ -z "${STUB_TOKEN_FAIL:-}" ] || { echo "night-run-gh-token: GET /repos/$2/installation: 404" >&2; exit 1; }
+printf 'ghs_batch0123456789abcdef\nnight-bot[bot]\t1+night-bot[bot]@users.noreply.github.com\n'
+EOF
+printf 'Iv23test\n' > "$WORKDIR/client-id"
+
+# gh のスタブ。$FIX の下のファイルを返す。読み取りのほかは来ないはずなので、来たら控えて失敗する
 cat > "$STUB/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FIX/gh.log"
-[ "${GH_TOKEN:-}" = gh-tok ] || { echo "no token" >&2; exit 4; }
+[ "${GH_TOKEN:-}" = ghs_batch0123456789abcdef ] || { echo "no token" >&2; exit 4; }
 path=""
 for a in "$@"; do case "$a" in repos/*) path="$a" ;; esac; done
 case "$1 $2" in
-  "label list") cat "$FIX/labels.txt" 2>/dev/null || true ;;
-  "label create") printf '%s\n' "$3" >> "$FIX/labels.txt" ;;
   "pr list")
     case "$*" in *"--label agent-pr "*) ;; *) echo "gh stub: pr list without --label agent-pr" >&2; exit 9 ;; esac
     cat "$FIX/state/prs.json"
     ;;
-  "issue list") cat "$FIX/wip.txt" 2>/dev/null || true ;;
-  "issue comment")
-    n="$3"
-    while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cp "$2" "$FIX/comment-$n.md"; shift; done
-    ;;
-  "issue edit")
-    case "$*" in *"--add-label agent-failed"*) [ -z "${STUB_FAIL_RELEASE:-}" ] || exit 1 ;; esac
-    case "$*" in *--remove-label*agent-ready*) printf '%s\n' "$3" >> "$FIX/state/removed" ;; esac
-    ;;
   api\ *)
+    case "$*" in *" -X "* | *" --method "* | *" -f "* | *" -F "*) printf '%s\n' "$*" >> "$FIX/gh-write.log"; exit 1 ;; esac
     case "$path" in
       */contents/.claude/night.conf)
         [ -f "$FIX/night.conf" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
@@ -165,10 +165,7 @@ case "$1 $2" in
         ;;
       */dependencies/blocked_by) n="${path%/dependencies/*}"; cat "$FIX/blocked-${n##*/}.json" 2>/dev/null || echo '[]' ;;
       */comments) n="${path%/comments}"; cat "$FIX/comments-${n##*/}.json" 2>/dev/null || echo '[]' ;;
-      *"/issues?"*labels=agent-ready*)
-        jq -c --rawfile r "$FIX/state/removed" '($r | split("\n") | map(select(. != "") | tonumber)) as $rm
-          | map(select(.number as $n | $rm | index($n) | not))' "$FIX/issues.json"
-        ;;
+      *"/issues?"*labels=agent-ready*) cat "$FIX/issues.json" ;;
       *)
         # repos/<owner>/<repo> そのもの (repo の情報)
         rest="${path#repos/*/}"
@@ -182,7 +179,7 @@ case "$1 $2" in
         ;;
     esac
     ;;
-  *) echo "gh stub: unknown $*" >&2; exit 9 ;;
+  *) printf '%s\n' "$*" >> "$FIX/gh-write.log"; echo "gh stub: unknown $*" >&2; exit 9 ;;
 esac
 EOF
 # date のスタブ: $FIX/hour があれば +%H にその値を返す。ほかは本物へ渡す (PATH の先頭はスタブの置き場)
@@ -192,25 +189,45 @@ if [ "$*" = +%H ] && [ -f "$FIX/hour" ]; then
   cat "$FIX/hour"
   exit 0
 fi
+# $FIX/epoch-step があれば、+%s を呼ぶたびにその秒数だけ進める
+if [ "$*" = +%s ] && [ -f "$FIX/epoch-step" ]; then
+  e="$(cat "$FIX/epoch" 2>/dev/null || echo 1000000)"
+  e=$((e + $(cat "$FIX/epoch-step")))
+  printf '%s\n' "$e" > "$FIX/epoch"
+  printf '%s\n' "$e"
+  exit 0
+fi
 PATH="${PATH#*:}" exec date "$@"
 EOF
-# night-run.sh のスタブ: 引数と上限の環境変数を残し、stdin を読み切る。rc 0 か STUB_RUN_PR があれば、
-# その issue を閉じる agent-pr の PR を足す。STUB_RUN_HOUR があれば、終わった後の時刻をそれにする
+# night-run.sh のスタブ: 引数と上限の環境変数と、処理中の印があったかを残し、stdin を読み切る。
+# rc 0 なら PR の候補 (変えたファイルは pr/<N>.txt)、rc 2 なら止めた理由を pending に登録する。
+# STUB_RUN_HOUR があれば、終わった後の時刻をそれにする
 cat > "$WORKDIR/night-run-stub.sh" <<'EOF'
 cat > /dev/null
 printf '%s %s turns=%s timeout=%s\n' "$1" "$2" "${NIGHT_MAX_TURNS:-}" "${NIGHT_ISSUE_TIMEOUT_MIN:-}" >> "$FIX/runs.log"
+key="${1/\//__}-$2"
+st="$HOME/.local/state/night-run"
+[ ! -f "$st/wip/$key" ] || printf '%s\n' "$2" >> "$FIX/wip-seen"
 rc="${STUB_RUN_RC:-0}"
 [ -z "${STUB_RUN_HOUR:-}" ] || printf '%s\n' "$STUB_RUN_HOUR" > "$FIX/hour"
-if [ "$rc" = 0 ] || [ -n "${STUB_RUN_PR:-}" ]; then
-  jq --argjson n "$2" '. + [{number: (100 + $n), files: [{path: "pr/\($n).txt"}], closingIssuesReferences: [{number: $n}]}]' \
-    "$FIX/state/prs.json" > "$FIX/state/prs.tmp" && mv "$FIX/state/prs.tmp" "$FIX/state/prs.json"
+if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then
+  if mkdir -p "$st/pending/$key" 2>/dev/null; then
+    printf '%s\n' "$1" > "$st/pending/$key/repo"
+    printf '%s\n' "$2" > "$st/pending/$key/issue"
+    if [ "$rc" = 0 ]; then
+      printf 'pr\n' > "$st/pending/$key/kind"
+      printf 'pr/%s.txt\n' "$2" > "$st/pending/$key/files.txt"
+    else
+      printf 'failed\n' > "$st/pending/$key/kind"
+      printf 'night-run stub stopped\n' > "$st/pending/$key/comment.md"
+    fi
+  fi
 fi
-[ -z "${STUB_RUN_BREAK_PRS:-}" ] || printf 'not json\n' > "$FIX/state/prs.json"
 printf 'night-run stub %s\n' "$2"
 exit "$rc"
 EOF
 
-for f in security gh date; do chmod +x "$STUB/$f"; done
+for f in security gh date issue-token; do chmod +x "$STUB/$f"; done
 
 # ケースの準備: new_case <名前> で $FIX を作り直す。issue は add_issue <N> <作者> <触ってよいファイル> [指紋を壊す]
 new_case() {
@@ -219,9 +236,8 @@ new_case() {
   mkdir -p "$C/home/.config/night-run" "$FIX/state"
   printf 'ymnao/example\n' > "$C/home/.config/night-run/repos"
   printf 'NIGHT_MAX_ISSUES=1\n' > "$FIX/night.conf"
-  printf 'agent-ready\nagent-wip\nagent-failed\nagent-pr\n' > "$FIX/labels.txt"
   echo '[]' > "$FIX/state/prs.json"
-  : > "$FIX/state/removed"
+  ST="$C/home/.local/state/night-run"
   echo '[]' > "$FIX/issues.json"
 }
 add_issue() {
@@ -235,9 +251,27 @@ add_issue() {
 run_batch() {
   RC=0
   env HOME="$C/home" PATH="$STUB:$PATH" FIX="$FIX" NIGHT_RUN_BIN="$WORKDIR/night-run-stub.sh" \
+    NIGHT_GH_TOKEN_BIN="$STUB/issue-token" NIGHT_APP_CLIENT_ID_FILE="$WORKDIR/client-id" \
     NIGHT_NOW_HOUR="${HOUR-2}" "$@" bash "$TARGET" > "$C/out" 2> "$C/err" || RC=$?
   LOGF="$C/home/.local/state/night-run/latest.log"
 }
+# pending_kind <issue>: その issue の pending の種類 (無ければ空)
+pending_kind() { cat "$ST/pending/ymnao__example-$1/kind" 2>/dev/null || true; }
+pending_comment() { printf '%s\n' "$ST/pending/ymnao__example-$1/comment.md"; }
+# add_pending <issue> <kind> [変えたファイル]: 前の晩の未公開の結果を置く
+add_pending() {
+  local d="$ST/pending/ymnao__example-$1"
+  mkdir -p "$d"
+  printf 'ymnao/example\n' > "$d/repo"
+  printf '%s\n' "$1" > "$d/issue"
+  printf '%s\n' "$2" > "$d/kind"
+  [ -z "${3:-}" ] || printf '%s\n' "$3" > "$d/files.txt"
+}
+add_wip() {
+  mkdir -p "$ST/wip"
+  printf 'ymnao/example\n%s\n' "$1" > "$ST/wip/ymnao__example-$1"
+}
+wrote_nothing() { absent "$FIX/gh-write.log"; }
 ran() { [ "$(cut -d' ' -f2 < "$FIX/runs.log" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
 # 終わったプロセスの pid (死んだ回のロックと runner.pid に使う)
 dead_pid() {
@@ -248,13 +282,6 @@ dead_pid() {
   printf '%s\n' "$p"
 }
 gh_called() { contains "$1" "$FIX/gh.log"; }
-# called_before <a> <b>: gh の呼び出し a (行全体) が b より先
-called_before() {
-  local la lb
-  la="$(grep -nxF -- "$1" "$FIX/gh.log" | head -n 1 | cut -d: -f1)"
-  lb="$(grep -nxF -- "$2" "$FIX/gh.log" | head -n 1 | cut -d: -f1)"
-  [ -n "$la" ] && [ -n "$lb" ] && [ "$la" -lt "$lb" ]
-}
 
 # --- 2. 起動の判定 ---
 new_case window
@@ -328,7 +355,6 @@ check "lock-stale: 終わったらロックを消す" absent "$C/home/.local/sta
 # --- 3. 選定とラベル ---
 new_case pr
 printf 'NIGHT_MAX_ISSUES=1\nNIGHT_MAX_TURNS=30\nNIGHT_ISSUE_TIMEOUT_MIN=45\n' > "$FIX/night.conf"
-printf 'agent-ready\nagent-wip\nagent-failed\n' > "$FIX/labels.txt"
 add_issue 7 OWNER 'docs/**'
 add_issue 5 OWNER 'scripts/**'
 add_issue 3 OWNER 'docs/**'
@@ -340,10 +366,10 @@ run_batch
 check "pr: exit 0" eq "$RC" 0
 check "pr: 番号の小さい順に 1 件だけ" ran "5 "
 check "pr: conf の上限を night-run.sh に渡す" contains "ymnao/example 5 turns=30 timeout=45" "$FIX/runs.log"
-check "pr: 着手時に agent-wip を付けてから agent-ready を外す" \
-  called_before "issue edit 5 --repo ymnao/example --add-label agent-wip" "issue edit 5 --repo ymnao/example --remove-label agent-ready"
-check "pr: 終了後に agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
-check "pr: agent-pr のラベルが無ければ作る" gh_called "label create agent-pr --repo ymnao/example"
+check "pr: GitHub に何も書かない" wrote_nothing
+check "pr: night-run.sh の間は処理中の印を置く" eq "$(cat "$FIX/wip-seen" 2>/dev/null)" 5
+check "pr: 終了後に処理中の印を消す" absent "$ST/wip/ymnao__example-5"
+check "pr: token はこの repo に発行する" eq "$(cat "$FIX/token.log")" ymnao/example
 check "pr: night-run.sh の出力をログに残す" contains "night-run stub 5" "$LOGF"
 check "pr: night.conf は default branch から読む" gh_called "repos/ymnao/example/contents/.claude/night.conf"
 
@@ -353,8 +379,9 @@ add_issue 6 CONTRIBUTOR 'docs/**'
 add_issue 7 COLLABORATOR 'docs/**'
 run_batch
 check "author: 書き込み権限の無い作者の issue を飛ばす" ran "7 "
-check "author: 飛ばした issue を agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip,agent-ready"
-check "author: 理由をコメントする" contains "書き込み権限が無い" "$FIX/comment-6.md"
+check "author: 飛ばした issue の理由を pending に登録する" eq "$(pending_kind 5)" failed
+check "author: 理由をコメントの材料にする" contains "書き込み権限が無い" "$(pending_comment 6)"
+check "author: GitHub に何も書かない" wrote_nothing
 
 new_case org-repo
 add_issue 5 OWNER 'docs/**'
@@ -368,7 +395,7 @@ add_issue 5 OWNER ''
 add_issue 6 OWNER 'docs/**'
 run_batch
 check "no-block: 触ってよいファイルの無い issue に着手しない" ran "6 "
-check "no-block: agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed"
+check "no-block: 理由を pending に登録する" eq "$(pending_kind 5)" failed
 
 new_case blocked
 add_issue 5 OWNER 'docs/**'
@@ -388,6 +415,33 @@ add_issue 6 OWNER 'docs/**'
 run_batch
 check "overlap: agent-pr の PR が変えたファイルに触る issue を飛ばす" ran "6 "
 
+new_case overlap-pending
+printf 'NIGHT_MAX_OPEN_AGENT_PRS=2\n' > "$FIX/night.conf"
+add_pending 1 pr scripts/a.sh
+add_issue 5 OWNER 'scripts/**'
+add_issue 6 OWNER 'docs/**'
+run_batch
+check "overlap-pending: pending の PR の候補が変えたファイルに触る issue も飛ばす" ran "6 "
+
+new_case pending-skip
+printf 'NIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
+add_pending 5 failed
+add_issue 5 OWNER 'docs/**'
+add_issue 6 OWNER 'src/**'
+run_batch
+check "pending-skip: 未公開の結果がある issue は拾わない" ran "6 "
+check "pending-skip: 未公開の結果を上書きしない" absent "$(pending_comment 5)"
+
+new_case pending-other-repo
+printf 'NIGHT_MAX_OPEN_AGENT_PRS=1\n' > "$FIX/night.conf"
+# 名前が前方一致する別の repo (ymnao/example-x) の PR の候補は数えない
+mkdir -p "$ST/pending/ymnao__example-x-1"
+printf 'ymnao/example-x\n' > "$ST/pending/ymnao__example-x-1/repo"
+printf 'pr\n' > "$ST/pending/ymnao__example-x-1/kind"
+add_issue 5 OWNER 'docs/**'
+run_batch
+check "pending-other-repo: 別の repo の PR の候補を上限に数えない" ran "5 "
+
 new_case big-pr
 printf 'NIGHT_MAX_OPEN_AGENT_PRS=2\n' > "$FIX/night.conf"
 jq -n '[{number: 90, files: [range(100) | {path: "x/\(.).txt"}], closingIssuesReferences: []}]' > "$FIX/state/prs.json"
@@ -400,7 +454,13 @@ echo '[{"number": 90, "files": [], "closingIssuesReferences": []}]' > "$FIX/stat
 add_issue 5 OWNER 'docs/**'
 run_batch
 check "max-open: 上限に達していれば着手しない" not test -e "$FIX/runs.log"
-check "max-open: agent-wip を付けない" not gh_called "--add-label agent-wip"
+check "max-open: 処理中の印を置かない" absent "$ST/wip"
+
+new_case max-open-pending
+add_pending 1 pr docs/x.md
+add_issue 5 OWNER 'src/**'
+run_batch
+check "max-open-pending: pending の PR の候補も上限に数える" not test -e "$FIX/runs.log"
 
 new_case max-open-tonight
 printf 'NIGHT_MAX_ISSUES=3\n' > "$FIX/night.conf"
@@ -432,17 +492,20 @@ add_issue 5 OWNER 'docs/**' broken
 add_issue 6 OWNER 'docs/**'
 run_batch
 check "fingerprint: 一致しない issue に着手せず、次へ進む" ran "6 "
-check "fingerprint: agent-failed に付け替える" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip,agent-ready"
-check "fingerprint: 理由をコメントする" gh_called "issue comment 5 --repo ymnao/example"
+check "fingerprint: 理由を pending に登録する" eq "$(pending_kind 5)" failed
+check "fingerprint: 理由をコメントの材料にする" contains "指紋が一致しない" "$(pending_comment 5)"
 
 new_case fingerprint-release-fails
 printf 'NIGHT_MAX_ISSUES=2\nNIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
 add_issue 5 OWNER 'docs/**' broken
 add_issue 6 OWNER 'docs/**'
 add_issue 7 OWNER 'src/**'
-run_batch STUB_FAIL_RELEASE=1
-check "fingerprint-release-fails: 付け替えに失敗しても次の周で同じ issue にコメントし直さない" \
-  eq "$(grep -c '^issue comment 5 ' "$FIX/gh.log")" 1
+# pending の置き場をファイルで塞ぎ、登録を失敗させる
+mkdir -p "$ST"
+: > "$ST/pending"
+run_batch
+check "fingerprint-release-fails: 登録に失敗しても次の周で同じ issue を登録し直さない" \
+  eq "$(grep -c '#5 の理由を pending に登録できなかった' "$LOGF")" 1
 check "fingerprint-release-fails: 残りの候補へ進む" ran "6 7 "
 
 new_case fingerprint-third
@@ -456,16 +519,36 @@ mv "$FIX/x.json" "$FIX/comments-6.json"
 printf 'NIGHT_MAX_ISSUES=2\nNIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
 run_batch
 check "fingerprint-third: 権限の無い人の指紋は使わない" ran "5 "
-check "fingerprint-third: 権限の無い人の指紋だけなら着手しない" gh_called "issue edit 6 --repo ymnao/example --add-label agent-failed"
+check "fingerprint-third: 権限の無い人の指紋だけなら着手しない" eq "$(pending_kind 6)" failed
 
-# --- 5. 残った agent-wip ---
+# --- 5. 残った処理中の印と token ---
 new_case stale-wip
-printf '3\n4\n' > "$FIX/wip.txt"
-echo '[{"number": 90, "files": [], "closingIssuesReferences": [{"number": 4}]}]' > "$FIX/state/prs.json"
+add_wip 3
+add_wip 4
+add_pending 4 pr docs/x.md
 printf 'NIGHT_MAX_OPEN_AGENT_PRS=5\n' > "$FIX/night.conf"
 run_batch
-check "stale-wip: PR が無ければ agent-failed に付け替える" gh_called "issue edit 3 --repo ymnao/example --add-label agent-failed"
-check "stale-wip: PR が閉じる先なら触らない" not gh_called "issue edit 4"
+check "stale-wip: 結果が無ければ途中で終わったと pending に登録する" contains "途中で終わった" "$(pending_comment 3)"
+check "stale-wip: 結果があれば上書きしない" eq "$(pending_kind 4)" pr
+check "stale-wip: 印を消す" absent "$ST/wip/ymnao__example-3"
+check "stale-wip: 結果のある回の印も消す" absent "$ST/wip/ymnao__example-4"
+
+new_case token-fail
+printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_TOKEN_FAIL=1
+check "token-fail: token を発行できない repo には着手しない" not test -e "$FIX/runs.log"
+check "token-fail: 理由をログに" contains "GitHub App の token を発行できない" "$LOGF"
+check "token-fail: 次の repo へ進む" eq "$(tr '\n' ' ' < "$FIX/token.log")" "ymnao/example ymnao/second "
+check "token-fail: gh を呼ばない" absent "$FIX/gh.log"
+
+new_case token-refresh
+add_issue 5 OWNER 'docs/**'
+# date +%s が呼ばれるたびに 1000 秒進む (night-run.sh を待つ間に 50 分を過ぎた形)
+echo 1000 > "$FIX/epoch-step"
+run_batch
+check "token-refresh: 50 分を過ぎたら token を取り直す" test "$(grep -c '^ymnao/example$' "$FIX/token.log")" -ge 2
+check "token-refresh: 取り直しても着手する" ran "5 "
 
 # --- 6. 後始末 ---
 new_case leftover
@@ -527,10 +610,8 @@ printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
 add_issue 5 OWNER 'docs/**'
 run_batch STUB_RUN_RC=1
 check "run-fail: exit 1" eq "$RC" 1
-check "run-fail: agent-ready に戻してから agent-wip を外す" \
-  called_before "issue edit 5 --repo ymnao/example --add-label agent-ready" "issue edit 5 --repo ymnao/example --remove-label agent-wip"
-check "run-fail: agent-failed は付けない" not gh_called "--add-label agent-failed"
-check "run-fail: コメントしない" not gh_called "issue comment 5"
+check "run-fail: 印を消す (次の晩にまた拾う)" absent "$ST/wip/ymnao__example-5"
+check "run-fail: 止めた理由を登録しない" eq "$(pending_kind 5)" ""
 check "run-fail: 次の repo へ進まない" not gh_called "ymnao/second"
 
 new_case run-mark-fail
@@ -538,22 +619,8 @@ printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
 add_issue 5 OWNER 'docs/**'
 run_batch STUB_RUN_RC=3
 check "run-mark-fail: exit 1" eq "$RC" 1
-check "run-mark-fail: agent-failed を付ける" gh_called "issue edit 5 --repo ymnao/example --add-label agent-failed --remove-label agent-wip"
-check "run-mark-fail: agent-ready に戻さない" not gh_called "--add-label agent-ready"
+check "run-mark-fail: 印を残す (次の晩に途中で終わった回として登録する)" test -f "$ST/wip/ymnao__example-5"
 check "run-mark-fail: 次の repo へ進まない" not gh_called "ymnao/second"
-
-new_case run-fail-pr
-add_issue 5 OWNER 'docs/**'
-run_batch STUB_RUN_RC=1 STUB_RUN_PR=1
-check "run-fail-pr: exit 1" eq "$RC" 1
-check "run-fail-pr: PR があれば agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
-check "run-fail-pr: PR があれば agent-ready に戻さない" not gh_called "--add-label agent-ready"
-
-new_case run-fail-unknown
-add_issue 5 OWNER 'docs/**'
-run_batch STUB_RUN_RC=1 STUB_RUN_BREAK_PRS=1
-check "run-fail-unknown: PR の有無を読めなければ agent-ready に戻さない" not gh_called "--add-label agent-ready"
-check "run-fail-unknown: agent-wip も外さない" not gh_called "--remove-label agent-wip"
 
 new_case stdin
 printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
@@ -565,8 +632,9 @@ new_case run-stopped
 add_issue 5 OWNER 'docs/**'
 run_batch STUB_RUN_RC=2
 check "run-stopped: exit 0" eq "$RC" 0
-check "run-stopped: agent-wip を外す" gh_called "issue edit 5 --repo ymnao/example --remove-label agent-wip"
-check "run-stopped: night-run.sh が付けた印に重ねてコメントしない" not gh_called "issue comment 5"
+check "run-stopped: 印を消す" absent "$ST/wip/ymnao__example-5"
+check "run-stopped: night-run.sh が登録した理由を書き換えない" contains "night-run stub stopped" "$(pending_comment 5)"
+check "run-stopped: GitHub に何も書かない" wrote_nothing
 
 new_case bad-repo
 printf 'ymnao/x;id\n# comment\n\nymnao/example\n' > "$C/home/.config/night-run/repos"

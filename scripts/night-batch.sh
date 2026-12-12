@@ -5,28 +5,31 @@
 #
 #   night-batch.sh
 #
-# 流れ: 時間帯の判定 → ロック → 残った work/ の後始末 → repo ごとに night.conf を GitHub の default branch から
-# 読む → 残った agent-wip の付け替え → 選定 → agent-wip を付けて night-run.sh → agent-wip を外す
+# 流れ: 時間帯の判定 → ロック → 残った work/ の後始末 → repo ごとに読み取り専用の GitHub App の token を発行し、
+# night.conf を GitHub の default branch から読む → 残った処理中の印の始末 → 選定 → 処理中の印を置いて
+# night-run.sh → 印を消す
 #
+# - GitHub には書き込まない (#567)。止めた理由のコメントと agent-failed は pending に登録し、朝に user が
+#   scripts/night-publish.sh で公開する。処理中の印 (wip/) と未公開の結果 (pending/) は手元に置く
+# - token: repo ごとに発行し、寿命 (1 時間) の前に取り直す
 # - 対象 repo: ~/.config/night-run/repos に 1 行 1 つ owner/repo (書式は night-run/repos.example)。
-#   .claude/night.conf が default branch に無い repo と、個人アカウントの repo でないものは飛ばす
+#   .claude/night.conf が default branch に無い repo、App が入っていない repo、個人アカウントの repo でないものは飛ばす
 # - 時間帯: NIGHT_WINDOW_START 時から NIGHT_WINDOW_END 時の前まで (ローカル時刻、既定 1〜6)。外なら何もしない。
 #   launchd はスリープ中に逃した起動を起床時に 1 回まとめて行う (man launchd.plist) ので、朝の作業中に
 #   枠を使わないように止める
 # - ログ: ~/.local/state/night-run/nights/<UTC 時刻>.log に 1 晩の判定と結果を書き、latest.log をその symlink にする
-# - ラベル: 着手時に agent-ready を agent-wip に替え、night-run.sh の後で agent-wip を外す。PR の agent-pr と
-#   止めたときの agent-failed は night-run.sh が付ける。night-run.sh が起動できなかった (exit 1) issue は
-#   agent-ready に戻し、印を付けられなかった (exit 3) issue にはこちらで agent-failed を付ける。どちらも夜を打ち切る。
-#   agent-wip を外し損ねた issue は、閉じる先の agent-pr の open PR が無くなった晩に agent-failed へ付け替える
+# - 印: 着手時に wip/ に印を置き、night-run.sh の後で消す。night-run.sh が結果を pending に登録できなかった
+#   (exit 3) 回は印を残して夜を打ち切り、次の晩に「途中で終わった」として pending に登録する。
+#   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)
 # - repo ごとの設定: 対象 repo の .claude/night.conf (書式は night-run/night.conf.example)
 #
 # 選定 (repo ごと、番号の小さい順):
-#   - agent-pr の open PR が NIGHT_MAX_OPEN_AGENT_PRS 以上なら、その repo はその晩何もしない。変更ファイルが
-#     100 件以上の PR があるときも、重なりを判定できないので何もしない
-#   - agent-ready が付き、agent-wip と agent-failed が付いていない
+#   - agent-pr の open PR と pending の PR の候補が合わせて NIGHT_MAX_OPEN_AGENT_PRS 以上なら、その repo は
+#     その晩何もしない。変更ファイルが 100 件以上の PR があるときも、重なりを判定できないので何もしない
+#   - agent-ready が付き、agent-wip と agent-failed が付いていない。pending に未公開の結果が無い
 #   - 本文の作者が書き込み権限を持つ (第三者の issue は agent-ready の後も作者が本文を書き換えられる)。
 #     持たない issue と、grill のブロックに触ってよいファイルが無い issue は agent-failed を付ける
-#   - 「触ってよいファイル」が、agent-pr の open PR の変更したファイルに当たらない
+#   - 「触ってよいファイル」が、agent-pr の open PR と pending の PR の候補の変更したファイルに当たらない
 #   - NIGHT_HOT_FILES に当たる issue は 1 晩 1 件まで
 #   - blocked-by に open な issue が無い
 #   - grill のブロックの指紋が、書き込み権限のある人の最新の指紋コメントと一致する。一致しなければ着手せず
@@ -35,7 +38,7 @@
 # exit: 0 = 1 晩を終えた (時間帯の外・ロック中を含む) / 1 = 起動できなかった、または night-run.sh の
 #       exit 1 か 3 で夜を打ち切った
 #
-# 依存: bash 3.2+ / jq / gh / security (macOS) と、night-run.sh の依存
+# 依存: bash 3.2+ / jq / gh / node / security (macOS) と、night-run.sh の依存
 
 set -euo pipefail
 
@@ -49,7 +52,6 @@ REPOS_FILE="${NIGHT_REPOS_FILE:-$HOME/.config/night-run/repos}"
 NIGHT_RUN="${NIGHT_RUN_BIN:-$SCRIPT_DIR/night-run.sh}"
 WINDOW_START="${NIGHT_WINDOW_START:-1}"
 WINDOW_END="${NIGHT_WINDOW_END:-6}"
-KC_GH="night-run.gh-token"
 LOCK="$STATE_DIR/lock"
 
 die() {
@@ -116,8 +118,22 @@ fi
 # 何もしなかった起動が、その夜のログを隠さないよう、ロックを取ってから張り替える
 ln -sfn "nights/$stamp.log" "$STATE_DIR/latest.log"
 
-gh_token="$(security find-generic-password -s "$KC_GH" -w)" || die "Keychain に $KC_GH が無い"
+gh_token=""
+token_repo=""
+token_at=0
+# use_token <repo>: その repo だけを読める token を発行する。失敗の理由は $tmp/token.err
+use_token() {
+  local issued
+  issued="$(nc_issue_token "$1" 2> "$tmp/token.err")" || return 1
+  IFS=$'\t' read -r gh_token _ _ <<<"$issued"
+  token_repo="$1"
+  token_at="$(date +%s)"
+}
 ghb() {
+  # token の寿命は 1 時間で、night-run.sh を待つ間 (最大 NIGHT_ISSUE_TIMEOUT_MIN) に切れるので、50 分で取り直す
+  if [[ -n "$token_repo" && "$(( $(date +%s) - token_at ))" -ge 3000 ]]; then
+    use_token "$token_repo" || return 1
+  fi
   GH_TOKEN="$gh_token" gh "$@"
 }
 # ghb_list <API のパス> <出力>: --paginate のページを 1 つの配列にまとめる。失敗したら gh の 1 行目を $gh_error に入れて 1
@@ -156,13 +172,29 @@ cleanup_work() {
   done
 }
 
-# release_failed <repo> <issue> <理由>: 理由をコメントし、agent-ready / agent-wip を agent-failed に付け替える
+# release_failed <repo> <issue> <理由>: 理由のコメントを pending に登録する。朝に night-publish.sh がコメントし、
+# agent-failed を付ける
 release_failed() {
-  printf '夜間ランナーはこの issue に着手しませんでした。\n\n- 理由: %s\n- night: `%s`\n' "$3" "$stamp" > "$tmp/comment.md"
-  ghb issue comment "$2" --repo "$1" --body-file "$tmp/comment.md" >/dev/null \
-    || log "$1#$2 にコメントできなかった"
-  ghb issue edit "$2" --repo "$1" --add-label agent-failed --remove-label agent-wip,agent-ready >/dev/null \
-    || log "$1#$2 のラベルを付け替えられなかった"
+  rm -rf "$tmp/pending-src"
+  mkdir -p "$tmp/pending-src"
+  printf 'failed\n' > "$tmp/pending-src/kind"
+  printf '夜間ランナーはこの issue に着手しませんでした。\n\n- 理由: %s\n- night: `%s`\n' "$3" "$stamp" \
+    > "$tmp/pending-src/comment.md"
+  nc_add_pending "$1" "$2" "$tmp/pending-src" || log "$1#$2 の理由を pending に登録できなかった"
+}
+
+# scan_pending <repo>: その repo の pending の PR の候補を数えて $pending_prs に入れ、変えたファイルを
+# $tmp/pending-files.txt に並べる
+scan_pending() {
+  local d
+  pending_prs=0
+  : > "$tmp/pending-files.txt"
+  for d in "$STATE_DIR/pending/$(nc_key "$1" "")"*; do
+    # キーの前方一致は別の repo (owner/name-x) にも当たるので、中の repo で確かめる
+    [[ -d "$d" && "$(cat "$d/repo" 2>/dev/null)" == "$1" && "$(cat "$d/kind" 2>/dev/null)" == pr ]] || continue
+    pending_prs=$((pending_prs + 1))
+    cat "$d/files.txt" >> "$tmp/pending-files.txt" 2>/dev/null || true
+  done
 }
 
 # reject_issue <repo> <issue> <理由>: release_failed し、今夜はもう扱わない
@@ -170,11 +202,6 @@ reject_issue() {
   log "$1#$2: $3"
   release_failed "$1" "$2" "$3"
   done_list="$done_list $2"
-}
-
-# has_closing_pr <issue>: $tmp/prs.json に、その issue を閉じる PR があれば 0、無ければ 1、読めなければそれ以外
-has_closing_pr() {
-  jq -e --argjson n "$1" 'any(.[].closingIssuesReferences[]?; .number == $n)' "$tmp/prs.json" >/dev/null
 }
 
 # is_hot <allowed.txt>: 触ってよいファイルのどれかが NIGHT_HOT_FILES のどれかと重なりうるか
@@ -194,13 +221,13 @@ is_hot() {
 # 当たるか。$done_list は今夜扱った番号。
 # この関数は process_repo の || の中で呼ばれ、errexit が効かない。jq や gh の失敗は 1 つずつ見て、飛ばす側に倒す。
 # Why not 番号を出力してコマンド置換で受ける: 中で $done_list に足した番号がサブシェルごと消え、
-# 指紋の不一致で付け替えに失敗した issue に、次の周でもう一度コメントする
+# pending への登録に失敗した issue を、次の周でもう一度選んで登録し直す
 pick_issue() {
   local repo="$1" cand="$tmp/cand.json" json n a g hit big blocked fp_body fp_comment hot
   picked=""
   picked_hot=0
   # gh pr list の files は PR ごとに 100 件で切れうる (推定)。切れた PR があれば、どの issue とも重なりうるとみなす
-  if ! jq -r '.[].files[]?.path' "$tmp/prs.json" > "$tmp/pr-files.txt" \
+  if ! { jq -r '.[].files[]?.path' "$tmp/prs.json" && cat "$tmp/pending-files.txt"; } > "$tmp/pr-files.txt" \
     || ! big="$(jq -r '[.[] | select((.files | length) >= 100) | "#\(.number)"] | join(" ")' "$tmp/prs.json")" \
     || ! jq -c '[.[] | select(.pull_request == null)
       | select([.labels[].name] | (index("agent-wip") or index("agent-failed")) | not)]
@@ -217,6 +244,11 @@ pick_issue() {
     n="$(jq -r .number "$cand")" || continue
     [[ "$n" =~ ^[0-9]+$ ]] || continue
     case " $done_list " in *" $n "*) continue ;; esac
+    # 朝に公開されるまで、GitHub の上では agent-ready のまま残る
+    if nc_has_pending "$repo" "$n"; then
+      log "$repo#$n: 未公開の結果があるので飛ばす (night-publish で公開か破棄をする)"
+      continue
+    fi
     a="$(jq -r .author_association "$cand")" || continue
     if ! nc_is_privileged "$a"; then
       reject_issue "$repo" "$n" "本文の作者に書き込み権限が無い (${a})。夜間ランナーは書き込み権限のある人が作った issue だけを扱う"
@@ -271,7 +303,11 @@ pick_issue() {
 
 # 返り値: 0 = この repo を終えた / 2 = night-run.sh の exit 1 か 3 で夜を打ち切る / 3 = 時間帯を過ぎたので夜を終える
 process_repo() {
-  local repo="$1" n rc count stale processed=0 owner_type
+  local repo="$1" n rc count processed=0 owner_type w wrepo wissue wip
+  if ! use_token "$repo"; then
+    log "$repo: GitHub App の token を発行できないので飛ばす (App がこの repo に入っていないなど。$(tail -n 1 "$tmp/token.err"))"
+    return 0
+  fi
   # author_association の MEMBER / COLLABORATOR は、organization の repo では読み取りだけの人にも付く。
   # 個人アカウントの repo なら、COLLABORATOR は書き込みができ MEMBER は付かないので、権限の目印に使える
   if ! owner_type="$(ghb api "repos/$repo" --jq .owner.type 2> "$tmp/gh.err")"; then
@@ -293,40 +329,27 @@ process_repo() {
   fi
   IFS='|' read -r CONF_MAX_OPEN_AGENT_PRS CONF_MAX_ISSUES CONF_MAX_TURNS CONF_ISSUE_TIMEOUT_MIN CONF_HOT_FILES \
     < "$tmp/conf.txt"
-  # agent-pr は night-run.sh が PR を作った後に付ける。ラベルが無いと付かず、PR を数え損ねる
-  if ! ghb label list --repo "$repo" --limit 200 --json name --jq '.[].name' > "$tmp/labels.txt"; then
-    log "$repo: ラベルの一覧を取れないので飛ばす"
-    return 0
-  fi
-  if ! grep -qxF agent-pr "$tmp/labels.txt"; then
-    ghb label create agent-pr --repo "$repo" --color 5319e7 --description "夜間ランナーが作った PR" >/dev/null \
-      || { log "$repo: agent-pr のラベルを作れないので飛ばす"; return 0; }
-  fi
 
   fetch_prs() {
     ghb pr list --repo "$repo" --label agent-pr --state open --limit 100 \
-      --json number,files,closingIssuesReferences > "$tmp/prs.json"
+      --json number,files > "$tmp/prs.json"
   }
   if ! fetch_prs; then
     log "$repo: agent-pr の PR を取れないので飛ばす"
     return 0
   fi
-  # 残った agent-wip: 前の晩が途中で終わったか、外し損ねた issue。閉じる先の agent-pr の open PR が無ければ
-  # agent-failed に付け替える (ロックを持っているので、実行中の issue ではない)
-  if ! ghb issue list --repo "$repo" --label agent-wip --state open --limit 100 --json number --jq '.[].number' \
-    > "$tmp/wip.txt"; then
-    log "$repo: agent-wip の issue を取れないので飛ばす"
-    return 0
-  fi
-  while IFS= read -r stale; do
-    [[ "$stale" =~ ^[0-9]+$ ]] || continue
-    rc=0
-    has_closing_pr "$stale" || rc=$?
-    # 読めないときは付け替えない
-    [[ "$rc" == 1 ]] || continue
-    log "$repo#$stale: agent-wip のまま閉じる先の PR が無いので agent-failed に付け替える"
-    release_failed "$repo" "$stale" "前の夜間ランナーが途中で終わり、agent-wip が残っていた (閉じる先の PR は無い)"
-  done < "$tmp/wip.txt"
+  # 残った処理中の印: 前の晩が途中で終わった回 (ロックを持っているので、実行中の issue ではない)。
+  # 結果を登録できていなければ、途中で終わったことを pending に登録する
+  for w in "$STATE_DIR/wip/$(nc_key "$repo" "")"*; do
+    [[ -f "$w" ]] || continue
+    { read -r wrepo && read -r wissue; } < "$w" || continue
+    [[ "$wrepo" == "$repo" && "$wissue" =~ ^[0-9]+$ ]] || continue
+    if ! nc_has_pending "$repo" "$wissue"; then
+      log "$repo#$wissue: 前の夜間ランナーが途中で終わっていた"
+      release_failed "$repo" "$wissue" "前の夜間ランナーが途中で終わった。何も公開していない"
+    fi
+    rm -f "$w"
+  done
 
   done_list=""
   hot_used=0
@@ -340,13 +363,15 @@ process_repo() {
       log "$repo: agent-pr の PR を取れないので今夜は終える"
       return 0
     fi
+    scan_pending "$repo"
     count="$(jq 'length' "$tmp/prs.json")" || count=""
     if [[ ! "$count" =~ ^[0-9]+$ ]]; then
       log "$repo: agent-pr の PR の一覧を読めないので今夜は終える"
       return 0
     fi
+    count=$((count + pending_prs))
     if [[ "$count" -ge "$CONF_MAX_OPEN_AGENT_PRS" ]]; then
-      log "$repo: agent-pr の open PR が ${count} 件 (上限 ${CONF_MAX_OPEN_AGENT_PRS}) なので今夜は終える"
+      log "$repo: agent-pr の open PR と未公開の PR の候補が ${count} 件 (上限 ${CONF_MAX_OPEN_AGENT_PRS}) なので今夜は終える"
       return 0
     fi
     if ! ghb_list "repos/$repo/issues?state=open&labels=agent-ready&per_page=100" "$tmp/issues.json"; then
@@ -362,16 +387,9 @@ process_repo() {
     done_list="$done_list $n"
     processed=$((processed + 1))
     [[ "$picked_hot" == 0 ]] || hot_used=1
-    # agent-wip を付けてから agent-ready を外す。1 回の edit で片方だけ通ると両方無い (人間が実装する) 状態になり、
-    # 後始末にも選定にも出なくなる。この順なら途中で失敗しても両方付いた側に倒れ、次の晩の後始末で拾われる
-    if ! ghb issue edit "$n" --repo "$repo" --add-label agent-wip >/dev/null; then
-      log "$repo#$n: agent-wip を付けられないので今夜は終える"
-      return 0
-    fi
-    if ! ghb issue edit "$n" --repo "$repo" --remove-label agent-ready >/dev/null; then
-      log "$repo#$n: agent-ready を外せないので今夜は終える"
-      ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
-        || log "$repo#$n: agent-wip も外せなかった (次の晩に agent-failed へ付け替わる)"
+    wip="$(nc_wip_path "$repo" "$n")"
+    if ! { mkdir -p "$STATE_DIR/wip" && printf '%s\n%s\n' "$repo" "$n" > "$wip"; }; then
+      log "$repo#$n: 処理中の印を置けないので今夜は終える"
       return 0
     fi
     log "$repo#$n: 着手する"
@@ -381,37 +399,21 @@ process_repo() {
       bash "$NIGHT_RUN" "$repo" "$n" < /dev/null >> "$LOG" 2>&1 || rc=$?
     case "$rc" in
       0 | 2)
-        # 0 は PR ができた、2 は night-run.sh が agent-failed を付けた
-        ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
-          || log "$repo#$n: agent-wip を外せなかった"
+        # 0 は PR の候補、2 は止めた理由を night-run.sh が pending に登録した
+        rm -f "$wip"
         log "$repo#$n: night-run.sh exit $rc"
         ;;
       3)
-        # 走った後に、コメントか agent-failed の付与が通らなかった。戻すと同じ issue をもう一度走らせるので
-        # agent-failed を付ける。GitHub への書き込みが通らない夜なので打ち切る
-        log "$repo#$n: night-run.sh exit 3 (走ったが印を付けられなかった)。今夜は打ち切る"
-        ghb issue edit "$n" --repo "$repo" --add-label agent-failed --remove-label agent-wip >/dev/null \
-          || log "$repo#$n: agent-failed を付けられなかった (agent-wip は次の晩に付け替える)"
+        # 走った後に pending へ登録できなかった。印を残し、次の晩に途中で終わった回として登録する。
+        # 手元に書けない夜なので打ち切る
+        log "$repo#$n: night-run.sh exit 3 (走ったが結果を登録できなかった)。今夜は打ち切る"
         return 2
         ;;
       *)
         # exit 1 は起動前の不備 (依存・Keychain・GitHub への接続) か、signal で止められた回。issue の問題では
-        # ないので agent-ready に戻し、同じ不備で次の issue まで落とさないよう夜を打ち切る
-        # PR を作った後に止められた回は、戻すと同じ issue をもう一度拾うので agent-wip を外すだけにする
+        # ないので印を消して次の晩にまた拾い、同じ不備で次の issue まで落とさないよう夜を打ち切る
+        rm -f "$wip"
         log "$repo#$n: night-run.sh exit $rc (起動できなかった)。今夜は打ち切る"
-        rc=0
-        if fetch_prs; then has_closing_pr "$n" || rc=$?; else rc=3; fi
-        if [[ "$rc" == 0 ]]; then
-          ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null \
-            || log "$repo#$n: agent-wip を外せなかった"
-        elif [[ "$rc" != 1 ]]; then
-          log "$repo#$n: PR の有無を確かめられないので agent-wip のまま残す (次の晩に付け替える)"
-        elif ghb issue edit "$n" --repo "$repo" --add-label agent-ready >/dev/null \
-          && ghb issue edit "$n" --repo "$repo" --remove-label agent-wip >/dev/null; then
-          log "$repo#$n: agent-ready に戻した"
-        else
-          log "$repo#$n: agent-ready に戻せなかった (agent-wip は次の晩に付け替える)"
-        fi
         return 2
         ;;
     esac
