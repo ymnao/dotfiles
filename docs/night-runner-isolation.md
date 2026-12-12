@@ -178,7 +178,8 @@ user の `gh` で行う。
 - `night-publish` は `y` で公開して pending から消し、`n` で残し、`d` で消す (issue は `agent-ready` のままなので、
   次の夜にまた拾う)。夜に作られた文字列 (題・本文・理由・ファイル名) は issue の文面から誘導されて書かれたものと
   して扱い、コマンドの文字列に埋め込まずファイルか 1 つの引数で渡し、端末には制御文字を落として出す
-- `.github/` を変える PR の候補は、`y` でも push しない。push した時点で agent が書いた workflow が Actions で動き、
+- `.github/` が push の直前に取り直した default branch と違う PR の候補は、`y` でも push しない (agent が変えたものと、
+  古い base から持ち込んだものの両方を止める。ファイル名ではなく git の pathspec で比べる)。push した時点で agent が書いた workflow が Actions で動き、
   YAML の `permissions:` で既定の read (2026-12-12 の `gh api repos/ymnao/dotfiles/actions/permissions/workflow`) を
   超えて書き込みの token を受け取れるため (推定)
 - merge は user が PR を読んでから行う。`claude/hooks/` などは `~/.claude` に symlink で配線されるので、merge して

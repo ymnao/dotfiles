@@ -207,14 +207,14 @@ run_publish 'y\n'
 check "pr-github: .github/ を変える候補は push しない" eq "$(night_ref)" ""
 check "pr-github: PR を作らない" not gh_called "pr create"
 check "pr-github: pending に残す" test -d "$PEND"
-check "pr-github: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
+check "pr-github: 理由を出す" contains ".github/ が今の main と違う" "$C/out"
 
 new_case pr-github-nonascii
 add_pr '.github/workflows/あ.yml'
 run_publish 'y\n'
 check "pr-github-nonascii: 非 ASCII の名前でも .github/ を変える候補は push しない" eq "$(night_ref)" ""
 check "pr-github-nonascii: pending に残す" test -d "$PEND"
-check "pr-github-nonascii: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
+check "pr-github-nonascii: 理由を出す" contains ".github/ が今の main と違う" "$C/out"
 
 # default branch が .github/ を直した後でも、古い base の上に積んだ候補は古い版の workflow を持ち込む
 new_case pr-github-oldbase
@@ -230,7 +230,7 @@ git -C "$ST/runs/$RUN_ID/publish.git" fetch -q "$REMOTE" "refs/heads/main:refs/r
 run_publish 'y\n'
 check "pr-github-oldbase: base と .github/ が違う候補は push しない" eq "$(night_ref)" ""
 check "pr-github-oldbase: pending に残す" test -d "$PEND"
-check "pr-github-oldbase: 理由を出す" contains ".github/ が default branch と違う" "$C/out"
+check "pr-github-oldbase: 理由を出す" contains ".github/ が今の main と違う" "$C/out"
 git -C "$REMOTE" update-ref refs/heads/main "$(git -C "$REMOTE" rev-parse main~1)"
 
 # 夜の後で default branch が .github/ を変えたら、候補は今の版と違う (古い workflow を持ち込む)

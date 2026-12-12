@@ -14,9 +14,9 @@
 # - 夜に作られた文字列 (PR の題と本文、止めた理由、変えたファイルの名前) は、issue の文面から誘導されて
 #   書かれたものとして扱う。コマンドの文字列に埋め込まず、ファイルか 1 つの引数で渡し、端末には制御文字を
 #   落として出す。ブランチ名はここで作る
-# - .github/ が夜に取った default branch と違う PR の候補は push しない。push した時点で、agent が書いた
-#   (または古い base から持ち込んだ) workflow が Actions で動き、
-#   YAML の permissions: で書き込みの token を受け取れるため
+# - .github/ が push の直前に取り直した default branch と違う PR の候補は push しない。push した時点で、
+#   agent が書いた (または古い base から持ち込んだ) workflow が Actions で動き、YAML の permissions: で
+#   書き込みの token を受け取れるため
 #
 # exit: 0 = 公開に失敗したものが無い / 1 = 公開に失敗したものがある (pending に残る)
 #
@@ -56,19 +56,22 @@ field() {
   head -n 1 "$1" 2>/dev/null || true
 }
 
+# github_differs <ref>: 候補の .github/ が <ref> と違う (または比べられない) なら 0。
+# Why not 名前の一覧を grep: git は非 ASCII を含むパスを引用符で囲んで出す。
+# Why not three-dot: 古い base の上に積んだ候補は、base より古い版の workflow を持ち込める
+github_differs() {
+  ! pgit diff --quiet --no-renames "$1" refs/heads/candidate -- .github
+}
+
 publish_pr() {
   local branch url
-  if [[ "$touches_github" == 1 ]]; then
-    echo "  .github/ が default branch と違うので push しない。d で捨てるか、手で確かめて公開する"
-    return 1
-  fi
   branch="night/${issue}-${stamp}"
-  # 夜の後で default branch が workflow を直した・消したときに、候補が古い版を持ち込まないよう、今の版とも比べる
+  # 判定は push の直前の今の版で行う (夜の後で default branch が workflow を直した・消したときに、古い版を持ち込まない)
   if ! pgit_gh fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "+refs/heads/$base:refs/remotes/origin/now"; then
     echo "  今の $base を取れないので push しない"
     return 1
   fi
-  if ! pgit diff --quiet --no-renames refs/remotes/origin/now refs/heads/candidate -- .github; then
+  if github_differs refs/remotes/origin/now; then
     echo "  .github/ が今の $base と違うので push しない。d で捨てるか、手で確かめて公開する"
     return 1
   fi
@@ -137,11 +140,9 @@ inspect_pr() {
   printf '題: %s\n' "$(show < "$rdir/scan/title.txt")"
   printf '本文: %s\n' "$rdir/pr-body.md"
   printf '%s\n' "$stat_out" | show
-  # Why not 名前の一覧を grep: git は非 ASCII を含むパスを引用符で囲んで出す。
-  # Why not three-dot: 古い base の上に積んだ候補は、base より古い版の workflow を持ち込める
-  if ! pgit diff --quiet --no-renames refs/remotes/origin/base refs/heads/candidate -- .github; then
-    touches_github=1
-    echo "注意: .github/ が default branch と違う (または比べられない)。y を選んでも push しない"
+  # 先に知らせるだけ。push するかは publish_pr が今の版で決める
+  if github_differs refs/remotes/origin/base; then
+    echo "注意: .github/ が夜に取った default branch と違う (または比べられない)。y を選んでも、今の版と違えば push しない"
   fi
 }
 
@@ -155,7 +156,6 @@ for d in "$STATE_DIR"/pending/*; do
   kind="$(field "$d/kind")"
   # 材料を読めない件も、捨てられるようにする (残ると night-batch.sh がその issue を拾わず、上限にも数え続ける)
   problem=""
-  touches_github=0
   if ! nc_valid_repo "$repo" || [[ ! "$issue" =~ ^[0-9]+$ ]] || [[ "$kind" != pr && "$kind" != failed ]]; then
     printf '\n=== %s ===\n' "$d"
     problem="結果を読めない"
