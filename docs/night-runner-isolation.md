@@ -176,7 +176,8 @@ user の `gh` で行う。
 - 処理中の印は `~/.local/state/night-run/wip/` に置く (以前は `agent-wip` ラベル)。pending のある issue は、朝に
   公開か破棄をするまで次の夜に拾わない。pending の PR の候補は、open PR の上限と変えたファイルの重なりの判定に数える
 - `night-publish` は `y` で公開して pending から消し、`n` で残し、`d` で消す (issue は `agent-ready` のままなので、
-  次の夜にまた拾う)。夜に作られた文字列 (題・本文・理由・ファイル名) は issue の文面から誘導されて書かれたものと
+  次の夜にまた拾う)。`y` が途中で失敗したら pending に残し、打ち直すと続きから行う (PR は GitHub に既にあれば
+  作り直さず、書いたコメントは pending の中の印で覚えて二重に書かない)。夜に作られた文字列 (題・本文・理由・ファイル名) は issue の文面から誘導されて書かれたものと
   して扱い、コマンドの文字列に埋め込まずファイルか 1 つの引数で渡し、端末には制御文字を落として出す
 - `.github/` が push の直前に取り直した default branch と違う PR の候補は、`y` でも push しない (agent が変えたものと、
   古い base から持ち込んだものの両方を止める。ファイル名ではなく git の pathspec で比べる)。push した時点で agent が書いた workflow が Actions で動き、

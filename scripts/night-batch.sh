@@ -19,7 +19,8 @@
 #   枠を使わないように止める
 # - ログ: ~/.local/state/night-run/nights/<UTC 時刻>.log に 1 晩の判定と結果を書き、latest.log をその symlink にする
 # - 印: 着手時に wip/ に印を置き、night-run.sh の後で消す。night-run.sh が結果を pending に登録できなかった
-#   (exit 3) 回は印を残して夜を打ち切り、次の晩に「途中で終わった」として pending に登録する。
+#   (exit 3) 回は印を残して夜を打ち切り、次の晩に「途中で終わった」として pending に登録する。登録できるまで印を
+#   残し、その issue は拾わない (拾うと、結果を置けないまま同じ issue を毎晩やり直す)。
 #   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)
 # - repo ごとの設定: 対象 repo の .claude/night.conf (書式は night-run/night.conf.example)
 #
@@ -179,7 +180,7 @@ cleanup_work() {
 release_failed() {
   { printf '夜間ランナーはこの issue に着手しませんでした。\n\n- 理由: %s\n- night: `%s`\n' "$3" "$stamp" \
     > "$tmp/failed-comment.md" && nc_add_failed "$1" "$2" "$tmp/failed-comment.md"; } \
-    || log "$1#$2 の理由を pending に登録できなかった"
+    || { log "$1#$2 の理由を pending に登録できなかった"; return 1; }
 }
 
 # scan_pending <repo>: その repo の pending の PR の候補を数えて $pending_prs に入れ、変えたファイルを
@@ -199,7 +200,7 @@ scan_pending() {
 # reject_issue <repo> <issue> <理由>: release_failed し、今夜はもう扱わない
 reject_issue() {
   log "$1#$2: $3"
-  release_failed "$1" "$2" "$3"
+  release_failed "$1" "$2" "$3" || true
   done_list="$done_list $2"
 }
 
@@ -337,6 +338,7 @@ process_repo() {
     log "$repo: agent-pr の PR を取れないので飛ばす"
     return 0
   fi
+  done_list=""
   # 残った処理中の印: 前の晩が途中で終わった回 (ロックを持っているので、実行中の issue ではない)。
   # 結果を登録できていなければ、途中で終わったことを pending に登録する
   for w in "$STATE_DIR/wip/$(nc_key "$repo" "")"*; do
@@ -345,12 +347,15 @@ process_repo() {
     [[ "$wrepo" == "$repo" && "$wissue" =~ ^[0-9]+$ ]] || continue
     if ! nc_has_pending "$repo" "$wissue"; then
       log "$repo#$wissue: 前の夜間ランナーが途中で終わっていた"
-      release_failed "$repo" "$wissue" "前の夜間ランナーが途中で終わった。何も公開していない"
+      if ! release_failed "$repo" "$wissue" "前の夜間ランナーが途中で終わった。何も公開していない"; then
+        log "$repo#$wissue: 印を残し、今夜はこの issue を拾わない"
+        done_list="$done_list $wissue"
+        continue
+      fi
     fi
     rm -f "$w"
   done
 
-  done_list=""
   hot_used=0
   while [[ "$processed" -lt "$CONF_MAX_ISSUES" ]]; do
     # 1 件に最大 NIGHT_ISSUE_TIMEOUT_MIN かかるので、前の repo や前の周の後は朝にかかりうる

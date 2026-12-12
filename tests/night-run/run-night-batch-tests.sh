@@ -538,6 +538,16 @@ check "stale-wip: 結果があれば上書きしない" eq "$(pending_kind 4)" p
 check "stale-wip: 印を消す" absent "$ST/wip/ymnao__example-3"
 check "stale-wip: 結果のある回の印も消す" absent "$ST/wip/ymnao__example-4"
 
+new_case stale-wip-unregistered
+add_wip 3
+add_issue 3 OWNER 'docs/**'
+mkdir -p "$ST"
+printf 'x\n' > "$ST/pending"
+run_batch
+check "stale-wip-unregistered: 登録できなければ印を残す" test -f "$ST/wip/ymnao__example-3"
+check "stale-wip-unregistered: 印の残る issue には着手しない" not test -e "$FIX/runs.log"
+check "stale-wip-unregistered: 理由をログに" contains "印を残し、今夜はこの issue を拾わない" "$LOGF"
+
 new_case token-fail
 printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
 add_issue 5 OWNER 'docs/**'

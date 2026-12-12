@@ -6,7 +6,9 @@
 #
 # ~/.local/state/night-run/pending/ の結果を 1 件ずつ示し、stdin から y / n / d を 1 行ずつ受ける。
 #   y: PR の候補なら night/<issue>-<時刻> のブランチへ push して PR を作り、agent-pr を付けて issue の agent-ready を
-#      外す。止めた理由なら issue にコメントし、agent-failed を付けて agent-ready を外す。終えたものは pending から消す
+#      外す。止めた理由なら issue にコメントし、agent-failed を付けて agent-ready を外す。終えたものは pending から消す。
+#      途中で失敗したものは pending に残す (次に y を打つと続きから行う。PR の有無は GitHub に尋ね、書いたコメントは
+#      pending の中の印で覚える)
 #   n: 何もしない (次に打ったときにまた聞く。night-batch.sh はその issue を拾わない)
 #   d: pending から消す (issue は agent-ready のままなので、次の晩にまた拾う)
 #
@@ -64,51 +66,71 @@ github_differs() {
 }
 
 publish_pr() {
-  local branch url
+  local branch url oid
   branch="night/${issue}-${stamp}"
-  # 判定は push の直前の今の版で行う (夜の後で default branch が workflow を直した・消したときに、古い版を持ち込まない)
-  if ! pgit_gh fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "+refs/heads/$base:refs/remotes/origin/now"; then
-    echo "  今の $base を取れないので push しない"
+  oid="$(pgit rev-parse refs/heads/candidate)"
+  if [[ ! "$oid" =~ ^[0-9a-f]{40,64}$ ]]; then
+    echo "  候補の commit を読めない"
     return 1
   fi
-  if github_differs refs/remotes/origin/now; then
-    echo "  .github/ が今の $base と違うので push しない。d で捨てるか、手で確かめて公開する"
+  # 前に打ったときの PR を拾う (PR を作った後で失敗した回)。merge・close された後も作り直さない。
+  # --head は fork の同じ名前のブランチにも当たるので、この repo のブランチで候補と同じ commit のものだけを採る
+  if ! url="$(gh pr list --repo "$repo" --head "$branch" --state all --json url,isCrossRepository,headRefOid \
+    --jq "[.[] | select((.isCrossRepository | not) and .headRefOid == \"$oid\")][0].url // \"\"")"; then
+    echo "  PR が既にあるかを確かめられなかった"
     return 1
   fi
-  if [[ "$(pgit rev-parse refs/remotes/origin/now)" != "$(pgit rev-parse refs/remotes/origin/base)" ]]; then
-    echo "  注意: $base は作った後に進んでいる。PR で衝突がないかを確かめる"
+  if [[ -z "$url" ]]; then
+    # 判定は push の直前の今の版で行う (夜の後で default branch が workflow を直した・消したときに、古い版を持ち込まない)
+    if ! pgit_gh fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "+refs/heads/$base:refs/remotes/origin/now"; then
+      echo "  今の $base を取れないので push しない"
+      return 1
+    fi
+    if github_differs refs/remotes/origin/now; then
+      echo "  .github/ が今の $base と違うので push しない。d で捨てるか、手で確かめて公開する"
+      return 1
+    fi
+    if [[ "$(pgit rev-parse refs/remotes/origin/now)" != "$(pgit rev-parse refs/remotes/origin/base)" ]]; then
+      echo "  注意: $base は作った後に進んでいる。PR で衝突がないかを確かめる"
+    fi
+    # 同じ候補を打ち直したときは同じブランチに同じ commit を push するので、そのまま通る
+    if ! pgit_gh push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch"; then
+      echo "  push に失敗した"
+      return 1
+    fi
+    if ! url="$(gh pr create --repo "$repo" --base "$base" --head "$branch" --title "$(cat "$rdir/scan/title.txt")" \
+      --body-file "$rdir/pr-body.md")"; then
+      echo "  PR を作れなかった (ブランチ $branch は push 済み。もう一度打てば続きから行う)"
+      return 1
+    fi
+    url="$(tail -n 1 <<<"$url")"
   fi
-  # 同じ候補を打ち直したときは同じブランチに同じ commit を push するので、そのまま通る
-  if ! pgit_gh push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch"; then
-    echo "  push に失敗した"
-    return 1
-  fi
-  if ! url="$(gh pr create --repo "$repo" --base "$base" --head "$branch" --title "$(cat "$rdir/scan/title.txt")" \
-    --body-file "$rdir/pr-body.md")"; then
-    echo "  PR を作れなかった (ブランチ $branch は push 済み。もう一度打てば作り直す)"
-    return 1
-  fi
-  url="$(tail -n 1 <<<"$url")"
   printf '  PR: %s\n' "$url"
-  # 以下は PR ができた後なので、失敗しても pending から消す (残すと、次に打ったときに PR を二重に作る)
+  # 以下は何度打っても結果が同じなので、失敗したら pending に残し、打ち直しでまとめてやり直す
   # Why not gh pr create --label: ラベルが無い repo では、push の後で PR の作成ごと落ちる
   # 既にあれば作成は失敗するが、手で変えた色や説明を上書きしないよう --force は付けない
   gh label create agent-pr --repo "$repo" --color 5319e7 --description "夜間ランナーが作った PR" >/dev/null 2>&1 || true
   gh pr edit "$url" --repo "$repo" --add-label agent-pr >/dev/null \
-    || { echo "  agent-pr を付けられなかった。手で付ける"; status=1; }
+    || { echo "  agent-pr を付けられなかった。もう一度打てば続きから行う"; return 1; }
+  # 外せないまま pending から消すと、次の晩にその issue をまた拾う
   gh issue edit "$issue" --repo "$repo" --remove-label agent-ready >/dev/null \
-    || { echo "  issue の agent-ready を外せなかった。手で外す"; status=1; }
-  return 0
+    || { echo "  issue の agent-ready を外せなかった。もう一度打てば続きから行う"; return 1; }
 }
 
 publish_failed() {
-  if ! gh issue comment "$issue" --repo "$repo" --body-file "$d/comment.md" >/dev/null; then
-    echo "  コメントできなかった"
-    return 1
+  # コメントだけは打ち直すと二重になるので、書いたら印を残す
+  if [[ ! -f "$d/done.comment" ]]; then
+    if ! gh issue comment "$issue" --repo "$repo" --body-file "$d/comment.md" >/dev/null; then
+      echo "  コメントできなかった"
+      return 1
+    fi
+    : > "$d/done.comment"
   fi
+  # ラベルが無い repo で付け替えが毎回落ちないよう、先に作る (既にあれば失敗するが、上書きしない)
+  gh label create agent-failed --repo "$repo" --color b60205 --description "夜間ランナーが止めた issue" \
+    >/dev/null 2>&1 || true
   gh issue edit "$issue" --repo "$repo" --add-label agent-failed --remove-label agent-ready >/dev/null \
-    || { echo "  agent-failed を付けられなかった。手で付け替える"; status=1; }
-  return 0
+    || { echo "  agent-failed を付けられなかった。もう一度打てば、コメントは書かずに続きから行う"; return 1; }
 }
 
 # inspect_failed / inspect_pr: 公開する内容を出す。公開できなければ理由を $problem に入れる
@@ -119,6 +141,7 @@ inspect_failed() {
   fi
   echo "夜間ランナーが止めた。issue にこのコメントを書き、agent-failed を付ける:"
   show < "$d/comment.md" | sed 's/^/  | /'
+  [[ ! -f "$d/done.comment" ]] || echo "前に打ったときにコメントは書いた。y ではラベルだけを付け替える"
 }
 
 inspect_pr() {
@@ -163,6 +186,7 @@ for d in "$STATE_DIR"/pending/*; do
     printf '\n=== %s#%s ===\n' "$repo" "$issue"
     "inspect_$kind"
   fi
+  [[ ! -f "$d/tried" ]] || echo "(前に y を打って途中で失敗した)"
   if [[ -n "$problem" ]]; then
     printf '%sので公開できない。捨てる? [d = 捨てる / n = 見送り] ' "$problem"
   else
@@ -173,6 +197,7 @@ for d in "$STATE_DIR"/pending/*; do
   [[ -z "$problem" || "$ans" != y ]] || ans=n
   case "$ans" in
     y)
+      : > "$d/tried"
       if "publish_$kind"; then
         rm -rf "$d"
       else
@@ -180,6 +205,8 @@ for d in "$STATE_DIR"/pending/*; do
       fi
       ;;
     d)
+      # 途中まで公開した PR やコメントは GitHub に残る。agent-ready が付いたままだと次の晩にまた拾い、二重になる
+      [[ ! -f "$d/tried" ]] || echo "  前に公開を試みている。GitHub に PR かコメントが残っていれば、issue の agent-ready を手で外す"
       rm -rf "$d"
       echo "  捨てた (issue は agent-ready のまま。次の晩にまた拾う)"
       ;;

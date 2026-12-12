@@ -10,6 +10,8 @@ set -euo pipefail
 #   2. .github/ を変える候補は y でも push しない
 #   3. 止めた理由: y でコメントして agent-failed に付け替える。コメントに失敗したら pending に残す
 #   4. 夜に作られた文字列: 端末に制御文字を出さない。形の違う・材料の欠けた pending は gh を打たず、d で捨てられる
+#   5. 途中で失敗したら pending に残し、打ち直すと PR とコメントを二重に作らない。途中まで公開したものを d で
+#      捨てるときは、agent-ready を手で外すよう知らせる
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -48,7 +50,11 @@ case "$1 $2" in
   "pr create")
     printf '%s\n' "$@" > "$STUB_LOG/pr-create-args"
     while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_LOG/pr-body.md"; shift; done
-    printf 'https://github.com/ymnao/example/pull/9\n'
+    printf 'https://github.com/ymnao/example/pull/9\n' | tee "$STUB_LOG/pr-created"
+    exit "${STUB_PR_CREATE_RC:-0}"
+    ;;
+  "pr list")
+    cat "$STUB_LOG/pr-created" 2>/dev/null || printf '\n'
     ;;
   "issue comment")
     while [ $# -gt 0 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_LOG/comment.md"; shift; done
@@ -124,6 +130,7 @@ run_publish() {
     NIGHT_GITHUB_URL="file://$WORKDIR/remote" "$@" bash "$TARGET" > "$C/out" 2> "$C/err" || RC=$?
 }
 gh_called() { contains "$1" "$C/log/gh.log"; }
+gh_count() { grep -cF -- "$1" "$C/log/gh.log" 2>/dev/null || true; }
 arg_after() { grep -A1 -xF -- "$1" "$2" | tail -n 1; }
 night_ref() { git -C "$REMOTE" rev-parse -q --verify "refs/heads/night/42-$STAMP" 2>/dev/null || true; }
 
@@ -142,6 +149,10 @@ check "pr-y: PR の本文は照合済みの pr-body.md" contains "Closes #42" "$
 check "pr-y: PR の作成にはラベルを付けない" not grep -qxF -- --label "$C/log/pr-create-args"
 check "pr-y: agent-pr のラベルを用意する" gh_called "label create agent-pr --repo ymnao/example"
 check "pr-y: 既存のラベルの色と説明を上書きしない" not gh_called "--force"
+check "pr-y: 既存の PR を push したブランチで探す" gh_called "pr list --repo ymnao/example --head night/42-$STAMP --state all"
+check "pr-y: 既存の PR は fork のものを除き、候補と同じ commit のものだけを採る" \
+  gh_called "select((.isCrossRepository | not) and .headRefOid == \"$CAND\")"
+check "pr-y: 初めての公開では途中で失敗したと出さない" not contains "途中で失敗した" "$C/out"
 check "pr-y: PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
 check "pr-y: issue の agent-ready を外す" gh_called "issue edit 42 --repo ymnao/example --remove-label agent-ready"
 check "pr-y: pending から消す" absent "$PEND"
@@ -187,6 +198,61 @@ run_publish 'y\n'
 check "pr-create-fail: 打ち直すと同じブランチのまま PR を作る" eq "$RC" 0
 check "pr-create-fail: 打ち直した後のブランチは候補の commit" eq "$(night_ref)" "$CAND"
 check "pr-create-fail: 打ち直した後は pending から消す" absent "$PEND"
+
+# PR はできたのに gh pr create が失敗を返した回
+new_case pr-created-fail
+add_pr docs/a.md
+run_publish 'y\n' STUB_PR_CREATE_RC=1
+check "pr-created-fail: exit 1" eq "$RC" 1
+check "pr-created-fail: pending に残す" test -d "$PEND"
+run_publish 'y\n'
+check "pr-created-fail: 打ち直しは exit 0" eq "$RC" 0
+check "pr-created-fail: PR を作り直さない" eq "$(gh_count "pr create")" 1
+check "pr-created-fail: 見つけた PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
+check "pr-created-fail: 打ち直した後は pending から消す" absent "$PEND"
+
+new_case pr-label-fail
+add_pr docs/a.md
+run_publish 'y\n' STUB_GH_FAIL="pr edit"
+check "pr-label-fail: exit 1" eq "$RC" 1
+check "pr-label-fail: pending に残す (次の晩にこの issue を拾わない)" test -d "$PEND"
+run_publish 'y\n'
+check "pr-label-fail: 打ち直しは exit 0" eq "$RC" 0
+check "pr-label-fail: 前に途中で失敗したと出す" contains "途中で失敗した" "$C/out"
+check "pr-label-fail: PR を作り直さない" eq "$(gh_count "pr create")" 1
+check "pr-label-fail: 打ち直しで agent-pr を付ける" eq "$(gh_count "pr edit https://github.com/ymnao/example/pull/9")" 2
+check "pr-label-fail: 打ち直した後は pending から消す" absent "$PEND"
+
+new_case pr-tried-d
+add_pr docs/a.md
+run_publish 'y\n' STUB_GH_FAIL="issue edit"
+run_publish 'd\n'
+check "pr-tried-d: 途中まで公開したものを捨てるときは agent-ready を手で外すよう知らせる" contains "agent-ready を手で外す" "$C/out"
+check "pr-tried-d: 捨てる" absent "$PEND"
+
+new_case pr-untried-d
+add_pr docs/a.md
+run_publish 'd\n'
+check "pr-untried-d: 捨てる" absent "$PEND"
+check "pr-untried-d: 公開を試みていなければ知らせない" not contains "手で外す" "$C/out"
+
+new_case pr-list-fail
+add_pr docs/a.md
+run_publish 'y\n' STUB_GH_FAIL="pr list"
+check "pr-list-fail: exit 1" eq "$RC" 1
+check "pr-list-fail: PR があるかを確かめられなければ push しない" eq "$(night_ref)" ""
+check "pr-list-fail: PR を作らない" not gh_called "pr create"
+check "pr-list-fail: pending に残す" test -d "$PEND"
+
+new_case pr-ready-fail
+add_pr docs/a.md
+run_publish 'y\n' STUB_GH_FAIL="issue edit"
+check "pr-ready-fail: exit 1" eq "$RC" 1
+check "pr-ready-fail: pending に残す (次の晩にこの issue を拾わない)" test -d "$PEND"
+run_publish 'y\n'
+check "pr-ready-fail: 打ち直しは exit 0" eq "$RC" 0
+check "pr-ready-fail: 打ち直しで agent-ready を外す" eq "$(gh_count "issue edit 42")" 2
+check "pr-ready-fail: 打ち直した後は pending から消す" absent "$PEND"
 
 new_case pr-base-moved
 add_pr docs/a.md
@@ -259,6 +325,8 @@ check "failed-y: issue にコメントする" eq "$(cat "$C/log/comment.md")" "�
 check "failed-y: agent-failed に付け替える" \
   gh_called "issue edit 42 --repo ymnao/example --add-label agent-failed --remove-label agent-ready"
 check "failed-y: pending から消す" absent "$PEND"
+check "failed-y: agent-failed のラベルを用意する" gh_called "label create agent-failed --repo ymnao/example"
+check "failed-y: 初めての公開ではコメントを書いたと出さない" not contains "コメントは書いた" "$C/out"
 
 new_case failed-comment-fail
 add_failed
@@ -271,7 +339,13 @@ new_case failed-label-fail
 add_failed
 run_publish 'y\n' STUB_GH_FAIL="issue edit"
 check "failed-label-fail: exit 1" eq "$RC" 1
-check "failed-label-fail: コメントした後は pending から消す (二重にコメントしない)" absent "$PEND"
+check "failed-label-fail: pending に残す (次の晩にこの issue を拾わない)" test -d "$PEND"
+run_publish 'y\n'
+check "failed-label-fail: 打ち直しは exit 0" eq "$RC" 0
+check "failed-label-fail: 打ち直しでコメントを二重に書かない" eq "$(gh_count "issue comment")" 1
+check "failed-label-fail: 前に書いたと出す" contains "コメントは書いた" "$C/out"
+check "failed-label-fail: 打ち直しで agent-failed に付け替える" eq "$(gh_count "issue edit 42")" 2
+check "failed-label-fail: 打ち直した後は pending から消す" absent "$PEND"
 
 # --- 4. 夜に作られた文字列 ---
 new_case escape
