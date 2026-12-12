@@ -26,9 +26,9 @@
 # 選定 (repo ごと、番号の小さい順):
 #   - agent-pr の open PR と pending の PR の候補が合わせて NIGHT_MAX_OPEN_AGENT_PRS 以上なら、その repo は
 #     その晩何もしない。変更ファイルが 100 件以上の PR があるときも、重なりを判定できないので何もしない
-#   - agent-ready が付き、agent-wip と agent-failed が付いていない。pending に未公開の結果が無い
+#   - agent-ready が付き、agent-failed が付いていない。pending に未公開の結果が無い
 #   - 本文の作者が書き込み権限を持つ (第三者の issue は agent-ready の後も作者が本文を書き換えられる)。
-#     持たない issue と、grill のブロックに触ってよいファイルが無い issue は agent-failed を付ける
+#     持たない issue と、grill のブロックに触ってよいファイルが無い issue は止めた理由を pending に登録する
 #   - 「触ってよいファイル」が、agent-pr の open PR と pending の PR の候補の変更したファイルに当たらない
 #   - NIGHT_HOT_FILES に当たる issue は 1 晩 1 件まで
 #   - blocked-by に open な issue が無い
@@ -175,12 +175,9 @@ cleanup_work() {
 # release_failed <repo> <issue> <理由>: 理由のコメントを pending に登録する。朝に night-publish.sh がコメントし、
 # agent-failed を付ける
 release_failed() {
-  rm -rf "$tmp/pending-src"
-  mkdir -p "$tmp/pending-src"
-  printf 'failed\n' > "$tmp/pending-src/kind"
-  printf '夜間ランナーはこの issue に着手しませんでした。\n\n- 理由: %s\n- night: `%s`\n' "$3" "$stamp" \
-    > "$tmp/pending-src/comment.md"
-  nc_add_pending "$1" "$2" "$tmp/pending-src" || log "$1#$2 の理由を pending に登録できなかった"
+  { printf '夜間ランナーはこの issue に着手しませんでした。\n\n- 理由: %s\n- night: `%s`\n' "$3" "$stamp" \
+    > "$tmp/failed-comment.md" && nc_add_failed "$1" "$2" "$tmp/failed-comment.md"; } \
+    || log "$1#$2 の理由を pending に登録できなかった"
 }
 
 # scan_pending <repo>: その repo の pending の PR の候補を数えて $pending_prs に入れ、変えたファイルを
@@ -230,7 +227,7 @@ pick_issue() {
   if ! { jq -r '.[].files[]?.path' "$tmp/prs.json" && cat "$tmp/pending-files.txt"; } > "$tmp/pr-files.txt" \
     || ! big="$(jq -r '[.[] | select((.files | length) >= 100) | "#\(.number)"] | join(" ")' "$tmp/prs.json")" \
     || ! jq -c '[.[] | select(.pull_request == null)
-      | select([.labels[].name] | (index("agent-wip") or index("agent-failed")) | not)]
+      | select([.labels[].name] | index("agent-failed") | not)]
       | sort_by(.number) | .[]' "$tmp/issues.json" > "$tmp/cands.jsonl"; then
     log "$repo: PR か issue の一覧を読めないので飛ばす"
     return 0

@@ -65,6 +65,16 @@ nc_add_pending() {
   return 1
 }
 
+# nc_add_failed <repo> <issue> <コメントのファイル>: 止めた理由を登録する。朝に night-publish.sh がコメントにして
+# agent-failed を付ける
+nc_add_failed() {
+  local src rc=0
+  mkdir -p "$STATE_DIR/pending" && src="$(mktemp -d "$STATE_DIR/pending/.src.XXXXXX")" || return 1
+  { printf 'failed\n' > "$src/kind" && cp "$3" "$src/comment.md" && nc_add_pending "$1" "$2" "$src"; } || rc=1
+  rm -rf "$src"
+  return "$rc"
+}
+
 # 処理中の印。night-batch.sh が night-run.sh の前に置き、後で消す。夜の途中で落ちると残る
 nc_wip_path() {
   printf '%s/wip/%s' "$STATE_DIR" "$(nc_key "$1" "$2")"
@@ -81,6 +91,20 @@ nc_is_privileged() {
     OWNER | MEMBER | COLLABORATOR) return 0 ;;
   esac
   return 1
+}
+
+# default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
+nc_valid_branch() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
+}
+
+# nc_pgit <bare repo> <git の引数...>: night-run.sh が作る publish.git を、user の git の設定 (hook・filter) を
+# 持ち込まずに扱う
+nc_pgit() {
+  local dir="$1"
+  shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$dir" "$@"
 }
 
 # Why not 素の [[ =~ ]]: 範囲 [A-Za-z] は UTF-8 ロケールで ASCII 以外の文字にも当たりうる

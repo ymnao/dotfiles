@@ -68,12 +68,6 @@ valid_args() {
   nc_valid_repo "$1" && [[ "$2" =~ ^[0-9]+$ ]]
 }
 
-# default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
-valid_branch() {
-  local LC_ALL=C
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
-}
-
 # Why not readlink -f: GNU 拡張 (REVIEW.md)。symlink を 1 段ずつ辿る
 resolve_link() {
   local p="$1" t hops=0
@@ -181,7 +175,7 @@ cd "$run/cwd"
 
 default_branch="$(GH_TOKEN="$gh_token" gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)" \
   || die "gh repo view が失敗した"
-valid_branch "$default_branch" || die "default branch の名前を扱えない: $default_branch"
+nc_valid_branch "$default_branch" || die "default branch の名前を扱えない: $default_branch"
 
 # issue は外で取り、中へはファイルで渡す。コメントは書き込み権限のある人のものだけを残す
 # (public な repo では誰でもコメントでき、それが agent への指示の入口になるため)
@@ -408,7 +402,7 @@ contains_secret() {
 }
 
 pgit() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$run/publish.git" "$@"
+  nc_pgit "$run/publish.git" "$@"
 }
 
 # bundle を外の bare repo に取り込んで照合し、PR の候補の材料を $run/pending-src に置く。
@@ -511,23 +505,14 @@ else
   reason="PR の材料 (bundle と題と本文) も、/dev が止めた理由も無いまま終わった (終了コード ${rc}、result の subtype ${subtype})"
 fi
 
-# 止めた理由は、朝に night-publish.sh が issue へのコメントにして agent-failed を付ける
-add_failed() {
-  # PR の候補の材料を途中まで置いた回もある
-  rm -rf "$run/pending-src"
-  mkdir -p "$run/pending-src" && printf 'failed\n' > "$run/pending-src/kind" && cp "$1" "$run/pending-src/comment.md" \
-    || status=1
-}
 if [[ -n "$reason" ]]; then
   outcome="runner-failed"
-  printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$reason" "$run_id" \
-    > "$run/failure-comment.md"
-  add_failed "$run/failure-comment.md"
+  { printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$reason" "$run_id" \
+    > "$run/failure-comment.md" && nc_add_failed "$repo" "$issue" "$run/failure-comment.md"; } || status=1
 elif [[ -n "$comment_extra" ]]; then
-  add_failed "$comment_extra"
-fi
-if [[ "$status" == 0 ]] && ! nc_add_pending "$repo" "$issue" "$run/pending-src"; then
-  status=1
+  nc_add_failed "$repo" "$issue" "$comment_extra" || status=1
+else
+  nc_add_pending "$repo" "$issue" "$run/pending-src" || status=1
 fi
 [[ "$status" == 0 ]] || printf 'night-run: 結果を pending に登録できなかった\n' >&2
 

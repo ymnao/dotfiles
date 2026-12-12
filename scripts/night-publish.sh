@@ -39,9 +39,13 @@ show() {
   LC_ALL=C tr -d '\000-\010\013-\037\177'
 }
 
-# publish.git は night-run.sh が作った bare repo。user の git の設定 (hook・filter) を持ち込まない
 pgit() {
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$pub" "$@"
+  nc_pgit "$pub" "$@"
+}
+
+# GitHub には user の gh の認証で届く
+pgit_gh() {
+  pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
 }
 
 # 1 行目だけを、決まった形のときに返す
@@ -51,11 +55,6 @@ field() {
   printf '%s' "$v"
 }
 
-valid_branch() {
-  local LC_ALL=C
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
-}
-
 publish_pr() {
   local branch url remote_base
   if [[ "$touches_github" == 1 ]]; then
@@ -63,14 +62,12 @@ publish_pr() {
     return 1
   fi
   branch="night/${issue}-${stamp}"
-  remote_base="$(pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-    ls-remote "$GITHUB_URL/$repo.git" "refs/heads/$base" | cut -f 1)" || remote_base=""
+  remote_base="$(pgit_gh ls-remote "$GITHUB_URL/$repo.git" "refs/heads/$base" | cut -f 1)" || remote_base=""
   if [[ -n "$remote_base" && "$remote_base" != "$(pgit rev-parse refs/remotes/origin/base)" ]]; then
     echo "  注意: $base は作った後に進んでいる。PR で衝突がないかを確かめる"
   fi
   # 同じ候補を打ち直したときは同じブランチに同じ commit を push するので、そのまま通る
-  if ! pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-    push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch"; then
+  if ! pgit_gh push --quiet "$GITHUB_URL/$repo.git" "refs/heads/candidate:refs/heads/$branch"; then
     echo "  push に失敗した"
     return 1
   fi
@@ -127,20 +124,20 @@ for d in "$STATE_DIR"/pending/*; do
     rdir="$STATE_DIR/runs/$run_id"
     pub="$rdir/publish.git"
     if [[ ! "$run_id" =~ ^[A-Za-z0-9_.-]+$ || "$run_id" == *..* || ! "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
-      || ! valid_branch "$base" || [[ ! -d "$pub" || ! -f "$rdir/scan/title.txt" || ! -f "$rdir/pr-body.md" ]]; then
+      || ! nc_valid_branch "$base" || [[ ! -d "$pub" || ! -f "$rdir/scan/title.txt" || ! -f "$rdir/pr-body.md" ]]; then
       echo "PR の候補の材料を読めないので飛ばす ($d)"
       status=1
       continue
     fi
     printf '題: %s\n' "$(show < "$rdir/scan/title.txt")"
     printf '本文: %s\n' "$rdir/pr-body.md"
-    if ! pgit diff --name-only --no-renames refs/remotes/origin/base...refs/heads/candidate > "$d/files-now.txt"; then
+    if ! files="$(pgit diff --name-only --no-renames refs/remotes/origin/base...refs/heads/candidate)"; then
       echo "変更を読めないので飛ばす"
       status=1
       continue
     fi
     pgit diff --stat --no-renames refs/remotes/origin/base...refs/heads/candidate | show
-    ! grep -q '^\.github/' "$d/files-now.txt" || touches_github=1
+    ! grep -q '^\.github/' <<<"$files" || touches_github=1
     [[ "$touches_github" == 0 ]] || echo "注意: .github/ を変えている。y を選んでも push しない"
   fi
   printf '公開する? [y = 公開 / n = 見送り / d = 捨てる] '
