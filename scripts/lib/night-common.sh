@@ -1,6 +1,86 @@
 # shellcheck shell=bash
 #
-# scripts/night-run.sh と scripts/night-batch.sh が同じ答えを持つ必要のある定義
+# scripts/night-run.sh と scripts/night-batch.sh と scripts/night-publish.sh が同じ答えを持つ必要のある定義。
+# 未公開の結果 (pending) と処理中の印 (wip) の関数は、呼び側が定義した $STATE_DIR の下を使う
+
+NC_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+NC_KC_APP_KEY="night-run.github-app-key"
+
+# nc_issue_token <owner/repo>: 読み取り専用の GitHub App の installation token を、その repo だけに発行する。
+# stdout に token・App の bot の login・メールアドレスをタブ区切りの 1 行で出す (寿命は 1 時間)。
+# 失敗したら理由を stderr に出して 1。
+# NIGHT_GH_TOKEN_BIN はテストが発行のスクリプトを差し替えるためのもの
+nc_issue_token() {
+  local cid_file="${NIGHT_APP_CLIENT_ID_FILE:-$HOME/.config/night-run/github-app-client-id}" cid key out \
+    token bot login email LC_ALL=C
+  cid="$(head -n 1 "$cid_file" 2>/dev/null)" || cid=""
+  [[ "$cid" =~ ^[A-Za-z0-9.]+$ ]] || { printf 'night-run: App の Client ID を読めない: %s\n' "$cid_file" >&2; return 1; }
+  key="$(security find-generic-password -s "$NC_KC_APP_KEY" -w)" \
+    || { printf 'night-run: Keychain に %s が無い\n' "$NC_KC_APP_KEY" >&2; return 1; }
+  # 秘密鍵は引数に載せず stdin で渡す
+  if [[ -n "${NIGHT_GH_TOKEN_BIN:-}" ]]; then
+    out="$(printf '%s\n' "$key" | "$NIGHT_GH_TOKEN_BIN" "$cid" "$1")" || return 1
+  else
+    out="$(printf '%s\n' "$key" | node "$NC_LIB_DIR/night-run-gh-token.mjs" "$cid" "$1")" || return 1
+  fi
+  # Why not <<<: bash 3.2 の here-string は一時ファイルを経由するので、token をディスクに書く
+  token="${out%%$'\n'*}"
+  bot="${out#*$'\n'}"
+  bot="${bot%%$'\n'*}"
+  login="${bot%%$'\t'*}"
+  email="${bot#*$'\t'}"
+  # token は照合 (grep -F) に、login とメールアドレスは git の設定ファイルに入るので、形を決めて受ける
+  if [[ ! "$token" =~ ^[A-Za-z0-9_.-]{20,}$ || ! "$login" =~ ^[A-Za-z0-9-]+\[bot\]$ \
+    || "$email" != "${email%%+*}+${login}@users.noreply.github.com" || ! "${email%%+*}" =~ ^[0-9]+$ ]]; then
+    printf 'night-run: token の発行の出力が想定と違う\n' >&2
+    return 1
+  fi
+  printf '%s\t%s\t%s\n' "$token" "$login" "$email"
+}
+
+nc_key() {
+  printf '%s-%s' "${1/\//__}" "$2"
+}
+
+nc_has_pending() {
+  [[ -d "$STATE_DIR/pending/$(nc_key "$1" "$2")" ]]
+}
+
+# nc_add_pending <repo> <issue> <置くファイルのあるディレクトリ>: 朝に night-publish.sh が公開する結果として登録する。
+# ディレクトリには kind (pr か failed) と、pr なら run (run の id)・base (default branch)・files.txt (変えたファイル)、
+# failed なら comment.md を置いておく。同じ issue の結果が既にあれば 1
+nc_add_pending() {
+  local dest t f
+  dest="$STATE_DIR/pending/$(nc_key "$1" "$2")"
+  mkdir -p "$STATE_DIR/pending" || return 1
+  [[ ! -e "$dest" ]] || return 1
+  t="$(mktemp -d "$STATE_DIR/pending/.new.XXXXXX")" || return 1
+  # Why not mv "$3" "$dest": 呼び側のディレクトリは書きかけでも残りうるので、決まった名前だけを写す
+  if printf '%s\n' "$1" > "$t/repo" && printf '%s\n' "$2" > "$t/issue"; then
+    for f in kind run base files.txt comment.md; do
+      [[ ! -f "$3/$f" ]] || cp "$3/$f" "$t/$f" || { rm -rf "$t"; return 1; }
+    done
+    # mv は dest が既にあると、その中へ入れてしまう
+    [[ ! -e "$dest" ]] && mv "$t" "$dest" && return 0
+  fi
+  rm -rf "$t"
+  return 1
+}
+
+# nc_add_failed <repo> <issue> <コメントのファイル>: 止めた理由を登録する。朝に night-publish.sh がコメントにして
+# agent-failed を付ける
+nc_add_failed() {
+  local src rc=0
+  mkdir -p "$STATE_DIR/pending" && src="$(mktemp -d "$STATE_DIR/pending/.src.XXXXXX")" || return 1
+  { printf 'failed\n' > "$src/kind" && cp "$3" "$src/comment.md" && nc_add_pending "$1" "$2" "$src"; } || rc=1
+  rm -rf "$src"
+  return "$rc"
+}
+
+# 処理中の印。night-batch.sh が night-run.sh の前に置き、後で消す。夜の途中で落ちると残る
+nc_wip_path() {
+  printf '%s/wip/%s' "$STATE_DIR" "$(nc_key "$1" "$2")"
+}
 
 # GitHub の author_association のうち、書き込み権限のある人。nc_privileged_json は jq の --argjson 用で、
 # nc_is_privileged と同じ集合を返す
@@ -13,6 +93,20 @@ nc_is_privileged() {
     OWNER | MEMBER | COLLABORATOR) return 0 ;;
   esac
   return 1
+}
+
+# default branch の名前は refspec と CONDITIONS.md に入るので、git の ref に使える字の一部だけを許す
+nc_valid_branch() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
+}
+
+# nc_pgit <bare repo> <git の引数...>: night-run.sh が作る publish.git を、user の git の設定 (hook・filter) を
+# 持ち込まずに扱う
+nc_pgit() {
+  local dir="$1"
+  shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -C "$dir" "$@"
 }
 
 # Why not 素の [[ =~ ]]: 範囲 [A-Za-z] は UTF-8 ロケールで ASCII 以外の文字にも当たりうる

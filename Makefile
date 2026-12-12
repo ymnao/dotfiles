@@ -137,6 +137,8 @@ test: lint-locale-pin ## Verify shell scripts (shellcheck), JSON files (jq), and
 	@bash tests/new-project/run-new-project-tests.sh
 	@bash tests/night-run/run-night-run-tests.sh
 	@bash tests/night-run/run-night-batch-tests.sh
+	@bash tests/night-run/run-night-publish-tests.sh
+	@bash tests/night-run/run-night-gh-token-tests.sh
 	@bash tests/night-run/run-night-plist-tests.sh
 	@echo "OK: all checks passed"
 

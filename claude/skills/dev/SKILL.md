@@ -383,8 +383,8 @@ codex-review の skip や停止は、`/pr` step 4 の「codex 不能時のフォ
 
 この環境は GitHub に書き込めない。秘密を持たせないため、token を渡していない
 (dotfiles の `docs/night-runner-isolation.md` の「資格情報」)。`gh` は打たず、push もしない。
-push・PR の作成・issue へのコメントとラベルは、終了後にランナーが `CONDITIONS.md` の
-「結果の置き場」(以下 `<out>`) のファイルから行う。skill の手順にある `<scratchpad>` は、`CONDITIONS.md` の
+push・PR の作成・issue へのコメントとラベルは、`CONDITIONS.md` の「結果の置き場」(以下 `<out>`) の
+ファイルから、朝に user が `night-publish` で確かめてから行う (ランナーも夜は GitHub に書き込まない)。skill の手順にある `<scratchpad>` は、`CONDITIONS.md` の
 「scratchpad」のパスを使う (system prompt には出ない。ほかの場所には Write できない)。
 
 **入口**: 最初の user の指示が `CONDITIONS.md` のパスを示し、`/dev <N>` を非対話で
@@ -439,12 +439,12 @@ step 2・2a・7・8 は行わない。step 6 の `## 追跡先` の open 合計�
   (b)/(c) が 1 件でもある、または Draft 判定が draft になった (ランナーは PR を draft で作らない)
 
 **止め方**: 入口で止まるときを除き、PR の材料を書かずに終わるときは `<out>/dev-failed.md` に
-Write して終える。ランナーがそれを issue にコメントし、`agent-failed` を付ける。
+Write して終える。ランナーがそれを照合して残し、朝に `night-publish` が issue にコメントして `agent-failed` を付ける。
 書くのは、止まった step と理由 (ブランチと commit は GitHub に push されないので書かない。ランナーが run の id を足す)。
 finding は `file:line` と 1 行の要約までにする (repo が public なら、未修正の欠陥の再現手順を
 人の確認なしに公開することになるため)。failure scenario などの詳細は、最後の出力にだけ書く。
 `pr-title.txt` と `pr-body.md` は書かない (両方あると、ランナーは止めた理由の方を使う)。
-`/dev` 自体のやり直しはしない。`agent-wip` は外さない (付け替えはランナーの担当で、#560 で作る)。
+`/dev` 自体のやり直しはしない。ラベルには触らない (処理中の印はランナーが手元に置き、付け替えは `night-publish` が行う)。
 
 ## 注意
 

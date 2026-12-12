@@ -4,7 +4,7 @@
 # KEY=VALUE を 1 行ずつ書く。# 始まりと空行は読まない。値は引用符で囲まない (source せずに読むため)。
 # 知らない KEY や整数でない値があると、その repo はその晩まるごと飛ばす。
 
-# agent-pr の open PR がこの件数以上なら、その晩は着手しない (既定 1)
+# agent-pr の open PR と未公開の PR の候補 (pending) が合わせてこの件数以上なら、その晩は着手しない (既定 1)
 NIGHT_MAX_OPEN_AGENT_PRS=1
 
 # 1 晩に着手する issue の上限 (既定 1)

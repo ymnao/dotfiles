@@ -8,13 +8,14 @@ set -euo pipefail
 #   1. --print-srt-settings: ~・日常セッションの一時ディレクトリ・同期した skill・/Volumes を denyRead し、allowRead に
 #      ~ と Keychain・.ssh の祖先と dotfiles のチェックアウト全体が無く、allowWrite は実行ディレクトリの中だけ、
 #      通信先は github.com だけ
-#   2. PR ができた: 中には偽の token と中継の URL だけを渡し、GitHub の token も呼び出し元の環境も渡さない。
-#      issue は書き込み権限のある人のコメントだけを渡す。bundle を外で取り込んで push し、PR を作る。
+#   2. PR の候補: 中には偽の token と中継の URL だけを渡し、GitHub の token も呼び出し元の環境も渡さない。
+#      issue は App の token で読み、書き込み権限のある人のコメントだけを渡す。bundle を外で取り込んで照合し、
+#      push も PR の作成もせずに pending に登録する。GitHub への書き込みを 1 つも打たない。
 #      実行ディレクトリを work/ から runs/ へ移し、srt の中から書けた clone/ tmp/ config/ out/ を消す
-#   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、何も公開せずに印を付ける
-#   4. /dev が止めた: 止めた理由をコメントして印を付ける (照合に当たれば理由を載せない)
-#   5. 材料が無い・turn と時間の上限・シグナル: 何も公開せずに印を付ける
-#   6. gh の失敗と起動前の不備: 起動前なら srt を起動せずに exit 1、PR の作成の失敗は印を付ける。走った後に印を付けられなければ exit 3
+#   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、PR の候補にせず止めた理由を登録する
+#   4. /dev が止めた: 止めた理由を pending に登録する (照合に当たれば理由を載せない)
+#   5. 材料が無い・turn と時間の上限・シグナル: PR の候補にせず止めた理由を登録する
+#   6. 起動前の不備 (token を発行できないなど) なら srt を起動せずに exit 1。走った後に登録できなければ exit 3
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -53,10 +54,21 @@ cat > "$STUB/security" <<'EOF'
 [ "${STUB_KEYCHAIN:-ok}" = ok ] || exit 44
 case "$*" in
   *night-run.claude-oauth-token*) printf 'claude-tok\n' ;;
-  *night-run.gh-token*) printf 'gh-tok\n' ;;
+  *night-run.github-app-key*) printf 'app-key-base64\n' ;;
   *) exit 44 ;;
 esac
 EOF
+
+# token の発行のスタブ: 引数と stdin (秘密鍵) を控え、token と App の bot を出す
+GH_TOK=ghs_night0123456789abcdef
+cat > "$STUB/issue-token" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$STUB_LOG/token-args"
+cat > "$STUB_LOG/token-stdin"
+[ "${STUB_TOKEN:-ok}" = ok ] || { echo "night-run-gh-token: GET /repos/x/y/installation: 404" >&2; exit 1; }
+printf 'ghs_night0123456789abcdef\nnight-bot[bot]\t1+night-bot[bot]@users.noreply.github.com\n'
+EOF
+printf 'Iv23test\n' > "$WORKDIR/client-id"
 
 # run の id の時刻を固定するときだけ STUB_DATE を返す
 cat > "$STUB/date" <<'EOF'
@@ -81,7 +93,6 @@ printf '%s\n' "$*" >> "$STUB_LOG/gh.log"
 printf '%s\n' "${GH_TOKEN:-}" >> "$STUB_LOG/gh-token.log"
 [ "$1 $2" != "${STUB_GH_FAIL:-}" ] || exit 1
 case "$1 $2" in
-  "api user") printf 'night-bot\t1+night-bot@users.noreply.github.com\n' ;;
   "repo view") printf '%s\n' "${STUB_DEFAULT_BRANCH:-main}" ;;
   "issue view")
     issue="${STUB_ISSUE:-}"
@@ -89,20 +100,8 @@ case "$1 $2" in
     printf '%s\n' "$issue"
     ;;
   api\ repos/*) printf '%s\n' "${STUB_TIMELINE:-[]}" ;;
-  "pr create")
-    printf '%s\n' "$@" > "$STUB_LOG/pr-create-args"
-    while [ $# -gt 0 ]; do
-      [ "$1" != --body-file ] || cp "$2" "$STUB_LOG/pr-body.md"
-      shift
-    done
-    printf 'https://github.com/ymnao/example/pull/9\n'
-    ;;
-  "issue comment")
-    while [ $# -gt 0 ]; do
-      [ "$1" != --body-file ] || cp "$2" "$STUB_LOG/comment.md"
-      shift
-    done
-    ;;
+  # 読み取りのほかは来ないはず。来たら控えて失敗する
+  *) printf '%s\n' "$*" >> "$STUB_LOG/gh-write.log"; exit 1 ;;
 esac
 EOF
 
@@ -195,11 +194,16 @@ material() {
 }
 case "${STUB_CLAUDE:-pr}" in
   pr | max_turns | hang | undeletable) commit "hello"; material ;;
+  pr-nonascii)
+    mkdir -p docs && printf 'x\n' > "docs/あ.md"
+    git add docs >&2 && git commit -q -m "feat: change" >&2
+    material
+    ;;
   pr-secret-file) commit "token=claude-tok"; material ;;
-  pr-secret-message) commit "hello" "feat: gh-tok を足す"; material ;;
-  pr-secret-body) commit "hello"; material "PAT は gh-tok" ;;
+  pr-secret-message) commit "hello" "feat: ghs_night0123456789abcdef を足す"; material ;;
+  pr-secret-body) commit "hello"; material "token は ghs_night0123456789abcdef" ;;
   pr-secretlint) commit "hello"; material "STUB-SECRET-PATTERN" ;;
-  pr-secret-title) commit "hello"; material "本文" "feat: gh-tok を足す" ;;
+  pr-secret-title) commit "hello"; material "本文" "feat: ghs_night0123456789abcdef を足す" ;;
   # secretlint の無効化の指示文 (テストのソースにも連続した形では書かない)
   pr-secretlint-directive) commit "hello"; material "<!-- secretlint-$(printf '%s' dis able) -->" ;;
   pr-private-key)
@@ -320,9 +324,11 @@ run_case() {
   printf 'stdin-must-not-reach-claude\n' | env HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" \
     NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/links/claude" NIGHT_NODE_BIN="$RELAY_STUB" \
     NIGHT_SECRETLINT_BIN="$STUB/secretlint" NIGHT_GITHUB_URL="file://$REMOTE_BASE" NIGHT_MAX_TURNS=7 \
+    NIGHT_GH_TOKEN_BIN="$STUB/issue-token" NIGHT_APP_CLIENT_ID_FILE="$WORKDIR/client-id" \
     ANTHROPIC_API_KEY=leak CALLER_SECRET=leak "$@" \
     bash "$TARGET" "${CASE_REPO:-ymnao/example}" 42 > "$C/out" 2> "$C/err" || rc=$?
   RC="$rc"
+  PEND="$C/home/.local/state/night-run/pending/ymnao__example-42"
   RUN="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
   # srt の中から見えたパス (実行中の work/ の側)。物理パスは srt と claude の stub の pwd -P と比べる
   WORK="${RUN%/runs/*}/work/${RUN##*/}"
@@ -336,10 +342,13 @@ run_case() {
 }
 col() { printf '%s\n' "$USAGE_ROW" | cut -f "$1"; }
 gh_called() { contains "$1" "$C/log/gh.log"; }
-labeled() { gh_called "issue edit 42 --repo ymnao/example --add-label agent-failed"; }
+# 止めた理由を pending に登録した (朝に night-publish.sh がコメントして agent-failed を付ける)
+labeled() { [ "$(cat "$PEND/kind" 2>/dev/null)" = failed ]; }
 arg_after() { grep -A1 -xF -- "$1" "$2" | tail -n 1; }
-# 何も公開していない: night/ のブランチが無く、PR を作っていない
-published_nothing() { [ -z "$(night_branches)" ] && ! gh_called "pr create"; }
+# GitHub に何も書いていない: 読み取りのほかの gh を打たず、night/ のブランチも無い
+wrote_nothing() { absent "$C/log/gh-write.log" && [ -z "$(night_branches)" ]; }
+# PR の候補にしていない
+published_nothing() { wrote_nothing && [ "$(cat "$PEND/kind" 2>/dev/null)" != pr ]; }
 
 # --- 1. srt の設定 ---
 C="$WORKDIR/case-print"
@@ -383,9 +392,11 @@ TIMELINE='[{"event":"cross-referenced","source":{"issue":{"state":"open","html_u
   {"event":"cross-referenced","source":{"issue":{"state":"open","html_url":"https://x/2","title":"ng","body":"inject","repository":{"full_name":"ymnao/example"},"author_association":"NONE"}}}]'
 run_case pr STUB_ISSUE="$ISSUE_WITH_COMMENTS" STUB_TIMELINE="$TIMELINE"
 check "pr: exit 0" eq "$RC" 0
-check "pr: agent-failed を付けない" not gh_called "issue edit"
-check "pr: コメントしない" not gh_called "issue comment"
+check "pr: GitHub に何も書かない (push も PR の作成もコメントもラベルも)" wrote_nothing
 check "pr: 実行ディレクトリがある" test -n "$RUN"
+check "pr: token はこの repo だけに発行する" eq "$(sed -n 2p "$C/log/token-args")" ymnao/example
+check "pr: token の発行に Client ID を渡す" eq "$(sed -n 1p "$C/log/token-args")" Iv23test
+check "pr: 秘密鍵は stdin で渡す" eq "$(cat "$C/log/token-stdin")" app-key-base64
 # 中に渡すもの
 fake="$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$C/log/srt-env")"
 check "pr: 中の claude の token は本物でない" test -n "$fake" -a "$fake" != claude-tok
@@ -399,7 +410,7 @@ for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY
   check "pr: srt の環境に ${line%%=*}=${line#*=}" has_line "$line" "$C/log/srt-env"
 done
 check "pr: 呼び出し元の環境を srt に持ち込まない" not grep -q '^CALLER_SECRET=' "$C/log/srt-env-all"
-check "pr: srt の中の環境に本物の token が無い" not grep -qE 'claude-tok|gh-tok' "$C/log/srt-env-all"
+check "pr: srt の中の環境に本物の token が無い" not grep -qE 'claude-tok|ghs_night0123456789abcdef' "$C/log/srt-env-all"
 check "pr: 通信先は中継と github.com だけ" eq "$(jq -c '.network.allowedDomains' "$C/log/srt-settings.json")" '["127.0.0.1:4242","github.com"]'
 check "pr: issue は書き込み権限のある人のコメントだけを渡す" \
   eq "$(jq -c '[.comments[].author]' "$RUN/issue/issue.json")" '["ymnao"]'
@@ -434,26 +445,26 @@ for name in settings.json CLAUDE.md hooks skills rules agents; do
 done
 check "pr: git の attributes を無いファイルへ向ける" has_line "	attributesFile = $WORK/git/attributes" "$RUN/git/config"
 check "pr: 中の git に credential helper を持たせない" not contains "git-credential" "$RUN/git/config"
-check "pr: commit の名前は PAT の user の noreply" has_line "	email = 1+night-bot@users.noreply.github.com" "$RUN/git/config"
-# 公開
-branch="$(night_branches)"
-check "pr: night/42- のブランチを 1 本 push する" test "$(printf '%s\n' "$branch" | grep -c '^refs/heads/night/42-')" = 1
-check "pr: push した commit は中が作ったもの" eq "$(git -C "$REMOTE" log -1 --format=%s "$branch" 2>/dev/null)" "feat: change"
-check "pr: push した commit の作者は PAT の user" eq "$(git -C "$REMOTE" log -1 --format=%ae "$branch" 2>/dev/null)" "1+night-bot@users.noreply.github.com"
+check "pr: commit のメールは App の bot の noreply" has_line "	email = 1+night-bot[bot]@users.noreply.github.com" "$RUN/git/config"
+check "pr: commit の名前は App の bot" has_line "	name = night-bot[bot]" "$RUN/git/config"
+# pending への登録 (公開は朝に night-publish.sh が行う)
+check "pr: PR の候補として pending に登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
+check "pr: pending に repo と issue" eq "$(cat "$PEND/repo" "$PEND/issue" 2>/dev/null | tr '\n' ' ')" "ymnao/example 42 "
+check "pr: pending に run の id" eq "$(cat "$PEND/run" 2>/dev/null)" "${RUN##*/}"
+check "pr: pending に default branch" eq "$(cat "$PEND/base" 2>/dev/null)" main
+check "pr: pending に変えたファイル" eq "$(cat "$PEND/files.txt" 2>/dev/null)" change.txt
+check "pr: 取り込んだ commit は中が作ったもの" \
+  eq "$(git -C "$RUN/publish.git" log -1 --format=%s refs/heads/candidate 2>/dev/null)" "feat: change"
+check "pr: commit の作者は App の bot" \
+  eq "$(git -C "$RUN/publish.git" log -1 --format=%ae refs/heads/candidate 2>/dev/null)" "1+night-bot[bot]@users.noreply.github.com"
 check "pr: main は動かさない" eq "$(git -C "$REMOTE" log -1 --format=%s main)" base
-check "pr: PR の head は push したブランチ" eq "$(arg_after --head "$C/log/pr-create-args")" "${branch#refs/heads/}"
-check "pr: PR の base は default branch" eq "$(arg_after --base "$C/log/pr-create-args")" main
-check "pr: PR の repo" eq "$(arg_after --repo "$C/log/pr-create-args")" ymnao/example
-check "pr: PR の題は中が書いたもの" eq "$(arg_after --title "$C/log/pr-create-args")" "feat: 変更する"
-check "pr: 作った PR に agent-pr を付ける" gh_called "pr edit https://github.com/ymnao/example/pull/9 --repo ymnao/example --add-label agent-pr"
-check "pr: PR の作成にはラベルを付けない (ラベルの無い repo で落ちないため)" not grep -qxF -- --label "$C/log/pr-create-args"
-check "pr: PR の本文は中が書いたもの" contains "## Summary" "$C/log/pr-body.md"
-check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$C/log/pr-body.md"
+check "pr: PR の題は中が書いたもの" eq "$(cat "$RUN/scan/title.txt")" "feat: 変更する"
+check "pr: PR の本文は中が書いたもの" contains "## Summary" "$RUN/pr-body.md"
+check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$RUN/pr-body.md"
 check "pr: 公開前に secretlint に掛ける" contains "pr-body.md" "$C/log/secretlint.log"
-check "pr: 外の gh は api user のほかすべて repo を名指しする" \
-  eq "$(grep -v -- "ymnao/example" "$C/log/gh.log" | grep -vx "api user --jq .*" || true)" ""
-check "pr: 外の gh はすべて PAT を使う" not grep -vqx gh-tok "$C/log/gh-token.log"
-for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=five_hour=0.1,seven_day=0.42 12=https://github.com/ymnao/example/pull/9; do
+check "pr: 外の gh はすべて repo を名指しする" eq "$(grep -v -- "ymnao/example" "$C/log/gh.log" || true)" ""
+check "pr: 外の gh はすべて App の token を使う" not grep -vqx "$GH_TOK" "$C/log/gh-token.log"
+for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=five_hour=0.1,seven_day=0.42 12=; do
   check "pr: usage.tsv の ${kv%%=*} 列目が ${kv#*=}" eq "$(col "${kv%%=*}")" "${kv#*=}"
 done
 check "pr: usage.tsv の見出しは 13 列" \
@@ -470,14 +481,16 @@ check "pr: transcript の symlink は辿らない" absent "$RUN/transcript/-User
 check "pr: 結果の写しを残す" test -f "$RUN/result/pr-title.txt"
 check "pr: config/ に仕込んだ git の filter を実行しない" absent "$C/log/pwned"
 check "pr: 中継を止める" not alive "$(cat "$C/log/relay-pid")"
-check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|gh-tok' "$RUN"
+check "pr: 実行ディレクトリに token を書かない" not grep -rqE 'claude-tok|ghs_night0123456789abcdef' "$RUN"
 
 # 消せない属性は macOS だけのもの
 if [ "$(uname)" = Darwin ]; then
   run_case undeletable STUB_CLAUDE=undeletable
   UNDELETABLE="$RUN"
   check "undeletable: 属性をすべて付けられた (前提)" test -e "$C/log/undeletable-ready"
-  check "undeletable: PR の作成まで進んで exit 0" eq "$RC" 0
+  # 終了時に開けなくするので、朝に publish.git を読めない
+  check "undeletable: PR の候補にせず exit 2" eq "$RC" 2
+  check "undeletable: 消しきれなかったと理由を登録する" contains "消しきれなかった" "$PEND/comment.md"
   check "undeletable: 残ったものを stderr に出す" contains "消せなかった: clone config tmp" "$C/err"
   check "undeletable: 実行ディレクトリに cd できない" not bash -c 'cd "$1" 2>/dev/null' _ "$RUN"
   check "undeletable: 残ったディレクトリにも cd できない" not bash -c 'cd "$1/clone" 2>/dev/null' _ "$RUN"
@@ -502,8 +515,8 @@ for kind in pr-secret-file pr-secret-message pr-secret-body pr-secretlint pr-sec
   check "$kind: exit 2" eq "$RC" 2
   check "$kind: 何も公開しない" published_nothing
   check "$kind: agent-failed を付ける" labeled
-  check "$kind: 理由をコメントする" contains "公開前の照合" "$C/log/comment.md"
-  check "$kind: コメントに token を書かない" not grep -qE 'claude-tok|gh-tok' "$C/log/comment.md"
+  check "$kind: 理由をコメントする" contains "公開前の照合" "$PEND/comment.md"
+  check "$kind: コメントに token を書かない" not grep -qE 'claude-tok|ghs_night0123456789abcdef' "$PEND/comment.md"
   check "$kind: usage.tsv の outcome" eq "$(col 4)" runner-failed
 done
 # Why not grep -q: 見つけた時点で grep が終わり、locale が SIGPIPE で落ちて pipefail がパイプごと偽にする。
@@ -522,10 +535,14 @@ if [ -x "$REPO_ROOT/node_modules/.bin/secretlint" ]; then
   check "real-secretlint-key: commit に足した private key は本物の secretlint が拾って exit 2" eq "$RC" 2
   check "real-secretlint-key: 何も公開しない" published_nothing
 fi
+run_case pr-nonascii STUB_CLAUDE=pr-nonascii LC_ALL=en_US.UTF-8
+check "pr-nonascii: exit 0" eq "$RC" 0
+check "pr-nonascii: 非 ASCII のパスも引用符で囲まずに files.txt に書く" eq "$(cat "$PEND/files.txt" 2>/dev/null)" "docs/あ.md"
+
 run_case pr-gitfile STUB_CLAUDE=pr-gitfile
 check "pr-gitfile: bundle でない head.bundle は取り込まずに exit 2" eq "$RC" 2
 check "pr-gitfile: 何も公開しない" published_nothing
-check "pr-gitfile: 理由をコメントする" contains "取り込めなかった" "$C/log/comment.md"
+check "pr-gitfile: 理由をコメントする" contains "取り込めなかった" "$PEND/comment.md"
 run_case pr-orphan STUB_CLAUDE=pr-orphan
 check "pr-orphan: default branch と履歴のつながらない bundle は取り込まずに exit 2" eq "$RC" 2
 check "pr-orphan: 何も公開しない" published_nothing
@@ -533,30 +550,30 @@ run_case pr-unreadable STUB_CLAUDE=pr-unreadable
 check "pr-unreadable: 読めない結果があれば exit 2" eq "$RC" 2
 check "pr-unreadable: 何も公開しない" published_nothing
 check "pr-unreadable: agent-failed を付ける" labeled
-check "pr-unreadable: 理由をコメントする" contains "写せない" "$C/log/comment.md"
+check "pr-unreadable: 理由をコメントする" contains "写せない" "$PEND/comment.md"
 for d in clone tmp config out; do
   check "pr-unreadable: それでも $d/ を消す" absent "$RUN/$d"
 done
 run_case pr-error STUB_CLAUDE=pr-error
 check "pr-error: 異常終了した回は材料があっても exit 2" eq "$RC" 2
 check "pr-error: 何も公開しない" published_nothing
-check "pr-error: 理由をコメントする" contains "正常に終わらなかった" "$C/log/comment.md"
+check "pr-error: 理由をコメントする" contains "正常に終わらなかった" "$PEND/comment.md"
 run_case pr-no-commit STUB_CLAUDE=pr-no-commit
 check "pr-no-commit: exit 2" eq "$RC" 2
 check "pr-no-commit: 何も公開しない" published_nothing
-check "pr-no-commit: 理由をコメントする" contains "PR の材料" "$C/log/comment.md"
+check "pr-no-commit: 理由をコメントする" contains "PR の材料" "$PEND/comment.md"
 
 # --- 4. /dev が止めた ---
 run_case dev-failed STUB_CLAUDE=dev-failed
 check "dev-failed: exit 2" eq "$RC" 2
 check "dev-failed: 何も公開しない" published_nothing
-check "dev-failed: 止めた理由をコメントする" has_line "step 4 で止めた" "$C/log/comment.md"
-check "dev-failed: コメントに run の id を足す" contains "- run: \`ymnao__example-42-" "$C/log/comment.md"
+check "dev-failed: 止めた理由をコメントする" has_line "step 4 で止めた" "$PEND/comment.md"
+check "dev-failed: コメントに run の id を足す" contains "- run: \`ymnao__example-42-" "$PEND/comment.md"
 check "dev-failed: agent-failed を付ける" labeled
 check "dev-failed: usage.tsv の outcome" eq "$(col 4)" dev-stopped
 run_case dev-failed-error STUB_CLAUDE=dev-failed-error
-check "dev-failed-error: 異常終了した回は止めた理由を載せない" not contains "step 4 で止めた" "$C/log/comment.md"
-check "dev-failed-error: 正常に終わらなかったとコメントする" contains "正常に終わらなかった" "$C/log/comment.md"
+check "dev-failed-error: 異常終了した回は止めた理由を載せない" not contains "step 4 で止めた" "$PEND/comment.md"
+check "dev-failed-error: 正常に終わらなかったとコメントする" contains "正常に終わらなかった" "$PEND/comment.md"
 check "dev-failed-error: agent-failed を付ける" labeled
 mkdir -p "$WORKDIR/case-final-exists/home/.local/state/night-run/runs/ymnao__example-42-20990101T000000Z"
 run_case final-exists STUB_DATE=20990101T000000Z
@@ -565,29 +582,29 @@ check "final-exists: srt を起動しない" absent "$C/log/srt-env"
 check "final-exists: 前の結果の中へ入れ子で移さない" absent "$RUN/ymnao__example-42-20990101T000000Z"
 run_case dev-failed-secret STUB_CLAUDE=dev-failed-secret
 check "dev-failed-secret: exit 2" eq "$RC" 2
-check "dev-failed-secret: 止めた理由を載せない" not grep -q claude-tok "$C/log/comment.md"
-check "dev-failed-secret: 照合で止めたとコメントする" contains "公開前の照合" "$C/log/comment.md"
+check "dev-failed-secret: 止めた理由を載せない" not grep -q claude-tok "$PEND/comment.md"
+check "dev-failed-secret: 照合で止めたとコメントする" contains "公開前の照合" "$PEND/comment.md"
 check "dev-failed-secret: agent-failed を付ける" labeled
 run_case dev-failed-link STUB_CLAUDE=dev-failed-link
-check "dev-failed-link: symlink の止めた理由は読まない" not contains "outside" "$C/log/comment.md"
-check "dev-failed-link: 写せないとコメントする" contains "写せない" "$C/log/comment.md"
+check "dev-failed-link: symlink の止めた理由は読まない" not contains "outside" "$PEND/comment.md"
+check "dev-failed-link: 写せないとコメントする" contains "写せない" "$PEND/comment.md"
 run_case dev-failed-hardlink STUB_CLAUDE=dev-failed-hardlink
-check "dev-failed-hardlink: hard link の止めた理由は読まない" not contains "outside" "$C/log/comment.md"
-check "dev-failed-hardlink: 写せないとコメントする" contains "写せない" "$C/log/comment.md"
+check "dev-failed-hardlink: hard link の止めた理由は読まない" not contains "outside" "$PEND/comment.md"
+check "dev-failed-hardlink: 写せないとコメントする" contains "写せない" "$PEND/comment.md"
 
 # --- 5. 材料が無い・上限・シグナル ---
 run_case nothing STUB_CLAUDE=nothing
 check "nothing: exit 2" eq "$RC" 2
 check "nothing: agent-failed を付ける" labeled
-check "nothing: 理由をコメントする" contains "PR の材料" "$C/log/comment.md"
-check "nothing: コメントに実行ディレクトリのパスを書かない" not contains "$C/home" "$C/log/comment.md"
+check "nothing: 理由をコメントする" contains "PR の材料" "$PEND/comment.md"
+check "nothing: コメントに実行ディレクトリのパスを書かない" not contains "$C/home" "$PEND/comment.md"
 check "nothing: usage.tsv の outcome" eq "$(col 4)" runner-failed
 
 run_case max-turns STUB_CLAUDE=max_turns
 check "max-turns: 材料があっても exit 2" eq "$RC" 2
 check "max-turns: 何も公開しない" published_nothing
 check "max-turns: agent-failed を付ける" labeled
-check "max-turns: コメントに turn の上限" contains "turn の上限 (7)" "$C/log/comment.md"
+check "max-turns: コメントに turn の上限" contains "turn の上限 (7)" "$PEND/comment.md"
 check "max-turns: usage.tsv の subtype" eq "$(col 6)" error_max_turns
 check "max-turns: usage.tsv の終了コード" eq "$(col 5)" 1
 
@@ -597,7 +614,7 @@ check "timeout: 上限の後すぐに終える" test $(( $(date +%s) - start )) 
 check "timeout: 材料があっても exit 2" eq "$RC" 2
 check "timeout: 何も公開しない" published_nothing
 check "timeout: agent-failed を付ける" labeled
-check "timeout: コメントに時間の上限" contains "時間の上限" "$C/log/comment.md"
+check "timeout: コメントに時間の上限" contains "時間の上限" "$PEND/comment.md"
 check "timeout: claude のプロセスまで止める" not alive "$(cat "$C/log/claude-pid")"
 check "timeout: claude の子プロセスまで止める" not alive "$(cat "$C/log/child-pid")"
 check "timeout: usage.tsv の outcome" eq "$(col 4)" runner-failed
@@ -614,6 +631,7 @@ mkdir -p "$C/home/.claude-night" "$C/log"
 printf 'export STUB_LOG=%q\nexport STUB_CLAUDE=hang\n' "$C/log" > "$STUB/case.env"
 HOME="$C/home" PATH="$STUB:$PATH" STUB_LOG="$C/log" NIGHT_SRT_BIN="$STUB/srt" NIGHT_CLAUDE_BIN="$STUB/claude" \
   NIGHT_NODE_BIN="$RELAY_STUB" NIGHT_SECRETLINT_BIN="$STUB/secretlint" NIGHT_GITHUB_URL="file://$REMOTE_BASE" \
+  NIGHT_GH_TOKEN_BIN="$STUB/issue-token" NIGHT_APP_CLIENT_ID_FILE="$WORKDIR/client-id" \
   STUB_CLAUDE=hang NIGHT_RUN_KILL_GRACE_SEC=1 bash "$TARGET" ymnao/example 42 < /dev/null > "$C/out" 2> "$C/err" &
 runner=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -638,12 +656,25 @@ for d in clone tmp config out; do
 done
 
 # --- 6. gh の失敗と起動前の不備 ---
-run_case pr-create-fail STUB_GH_FAIL="pr create"
-check "pr-create-fail: exit 2" eq "$RC" 2
-check "pr-create-fail: agent-failed を付ける" labeled
-check "pr-create-fail: push 済みのブランチをコメントに書く" contains "push 済み" "$C/log/comment.md"
-run_case mark-fail STUB_CLAUDE=dev-failed STUB_GH_FAIL="issue edit"
-check "mark-fail: 走った後に印を付けられなければ exit 3" eq "$RC" 3
+# pending の置き場をファイルで塞ぐ
+mkdir -p "$WORKDIR/case-pending-fail/home/.local/state/night-run"
+: > "$WORKDIR/case-pending-fail/home/.local/state/night-run/pending"
+run_case pending-fail STUB_CLAUDE=dev-failed
+check "pending-fail: 走った後に pending に登録できなければ exit 3" eq "$RC" 3
+check "pending-fail: 登録できなかったと stderr に出す" contains "pending に登録できなかった" "$C/err"
+# 同じ issue の未公開の結果が既にあれば、上書きしない
+mkdir -p "$WORKDIR/case-pending-exists/home/.local/state/night-run/pending/ymnao__example-42"
+printf 'failed\n' > "$WORKDIR/case-pending-exists/home/.local/state/night-run/pending/ymnao__example-42/kind"
+run_case pending-exists
+check "pending-exists: exit 3" eq "$RC" 3
+check "pending-exists: 前の結果を残す" eq "$(cat "$PEND/kind")" failed
+run_case token-fail STUB_TOKEN=fail
+check "token-fail: App の token を発行できなければ exit 1" eq "$RC" 1
+check "token-fail: srt を起動しない" absent "$C/log/srt-env"
+check "token-fail: 理由を stderr に出す" contains "GitHub App の token を発行できない" "$C/err"
+run_case client-id-missing NIGHT_APP_CLIENT_ID_FILE="$WORKDIR/no-such-file"
+check "client-id-missing: Client ID が無ければ exit 1" eq "$RC" 1
+check "client-id-missing: 秘密鍵を読む前に止める" absent "$C/log/token-args"
 run_case issue-view-fail STUB_GH_FAIL="issue view"
 check "issue-view-fail: exit 1" eq "$RC" 1
 check "issue-view-fail: srt を起動しない" absent "$C/log/srt-env"
