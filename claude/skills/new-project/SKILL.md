@@ -75,6 +75,20 @@ cd "<repo-dir>"; and git init -b <branch>; and git remote add origin <url>; and 
 HANDOFF.md はグローバル gitignore でコミットされないので、残したい内容は step 3 で
 README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 
+user が先に置いたファイルは、step 3 で何か書く前にここで仕分ける (step 3.6 の `add -A` で
+push されるのを防ぐ。経緯: #589):
+
+1. `git -C <repo-dir> -c core.quotePath=false status --short --untracked-files=all` を打つ。出力が空なら
+   聞かずに step 3 へ進む。行があれば user に見せ、初回 commit に入れないファイル (ディレクトリごとでもよい) を
+   1 回で聞く。step 3.1〜3.5 で書くファイルと同じ名前のものは除外できない (step 3 が書いた方まで外れる) ので、
+   印を付けて「repo の外へ移す / そのまま入れる」を同じ質問で聞く
+2. 入れないものを、`<repo-dir>/.git/info/exclude` を Read してから Edit tool で末尾に 1 行 1 パスで追記する
+   (commit されず、後の `add -A` でも入らない)。gitignore の書式なので先頭に `/` を付け、ディレクトリは
+   `/dir/` と書き、`*` `?` `[` `\` と末尾の空白は前に `\` を足す。status が引用符つきで出した名前は、
+   引用を外した実名に当てる
+3. 1 の status を打ち直し、外したパスが消えたことを確かめる。残っていたら行を直す (repo の `.gitignore` の
+   `!` で始まる行に当たる名前は外せないので、user に伝えて repo の外へ移してもらう)
+
 ### 3. 初期ファイル (main への直接 push はこの 1 回だけ)
 
 1. `bash <dotfiles>/scripts/claude-init.sh --dir <repo-dir> --template <claude テンプレート>` で
@@ -94,7 +108,8 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
      無ければ置かない
    - `.claude/backlog.conf`: 置かない (在庫が問題になってから入れる)
 6. `git -C <repo-dir> add -A` → `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) →
-   承認を取ってから `git -C <repo-dir> push origin HEAD`
+   `git -C <repo-dir> -c core.quotePath=false show --stat --format= HEAD` を見せて承認を取ってから
+   `git -C <repo-dir> push origin HEAD`
 7. CI の結果を見る: `git -C <repo-dir> rev-parse HEAD` で SHA を取り、
    `gh run list --repo <owner>/<name> --commit <SHA> --limit 1 --json databaseId --jq '.[0].databaseId'`
    で id を取る。出力が空なら run がまだ登録されていないので、少し待って打ち直す
@@ -147,4 +162,5 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 
 ### 8. 報告
 
-repo の URL、check の結果 (項目ごとの OK / NG)、起票した issue の URL を報告する。
+repo の URL、check の結果 (項目ごとの OK / NG)、起票した issue の URL を報告する。step 2 で
+`.git/info/exclude` に外したパスがあれば並べる (以後 `git status` に出ないため)。
