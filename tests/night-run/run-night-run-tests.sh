@@ -457,15 +457,11 @@ git -C "$hook_repo" config gc.auto 0
 git -C "$hook_repo" config maintenance.auto false
 # hook は author date が HEAD と同じ commit を amend として通すので、同じ秒に打っても揃わないよう日付を変える
 hook_commit() {
-  echo x >> "$hook_repo/f"
-  git -C "$hook_repo" add f
-  env GIT_AUTHOR_DATE="$1" GIT_CONFIG_GLOBAL="$RUN/git/config" GIT_CONFIG_NOSYSTEM=1 \
-    git -C "$hook_repo" commit -q -m same > /dev/null 2> "$C/hook-err"
+  GIT_AUTHOR_DATE="$1" GIT_CONFIG_GLOBAL="$RUN/git/config" GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$hook_repo" commit -q --allow-empty -m same 2> "$C/hook-err"
 }
-RC=0; hook_commit '@1500000000 +0900' || RC=$?
-check "pr: 中の git の設定で 1 回目の commit は通る" eq "$RC" 0
-RC=0; hook_commit '@1500000001 +0900' || RC=$?
-check "pr: 中の git の設定で同じ題の 2 回目の commit は止まる" eq "$RC" 1
+check "pr: 中の git の設定で 1 回目の commit は通る" hook_commit '@1500000000 +0900'
+check "pr: 中の git の設定で同じ題の 2 回目の commit は止まる" not hook_commit '@1500000001 +0900'
 check "pr: 止めたのは same-subject の hook" contains "題が直前の commit (HEAD) と同じ" "$C/hook-err"
 # pending への登録 (公開は朝に night-publish.sh が行う)
 check "pr: PR の候補として pending に登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
