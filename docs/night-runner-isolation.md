@@ -220,13 +220,13 @@ user の `gh` で行う。
   login keychain が launchd の LaunchAgent (user のログイン中) から解錠済みのため (推定。#560 で確かめる)
 - commit の名前とメールは、App の bot の login と noreply アドレス (`<id>+<slug>[bot]@users.noreply.github.com`) にする。
   agent が書いた commit を user のものと見分けるため
-- login keychain に置くと、対話セッションの agent からも `security` で読まれうる (推定)。組み込み sandbox を
-  有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
-  (2026-11-25、存在の確認だけで値は読んでいない)。日常の `gh` の token と同じ条件なので、#560 で扱う。
-  #588 で対話セッションの `denyRead` に `~/Library/Keychains` を入れたが、#593 で戻した。入れると github.com の
-  credential helper (`gh auth git-credential`) が Keychain を読めず sandbox 内の `git push --dry-run` が exit 128 になり
-  (戻すと exit 0。2026-12-13)、`excludedCommands` で sandbox の外で動く `gh` は塞げないため
-  ([ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))
+- login keychain の項目は、対話セッションの sandbox 内の Bash から値まで読める。`security find-generic-password
+  -s gh:github.com -w` (値は `/dev/null` へ) は exit 0 (2026-12-12)。日常の `gh` の token も同じ条件で、この露出は受け入れている。
+  #588 で `denyRead` に `~/Library/Keychains` を入れると上のコマンドは exit 44 になったが、#593 で戻した。理由は 2 つある:
+  - 入れると github.com の credential helper (`gh auth git-credential`) も Keychain を読めず、sandbox 内の
+    `git push --dry-run` と private repo への `git ls-remote` が exit 128 になる (2026-12-12〜13。戻した後の push は exit 0、2026-12-13)
+  - 入れても、`excludedCommands` で sandbox の外で動く `gh` は token を読める (推定。値が出るので `gh auth token` は実行していない)
+    ([ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))
 - 夜のランナーは、日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` を使わない。朝の `night-publish` は
   user の `gh` で push する (`credential.helper=!gh auth git-credential`)
 - 以前は書き込みのできる fine-grained PAT (`night-run.gh-token`) を夜通し持っており、PAT では merge を権限で
