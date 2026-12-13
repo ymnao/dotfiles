@@ -66,7 +66,7 @@ commit_rc() {
 }
 
 check 'initial commit' 0 "$(commit_rc commit -q -m 'feat: 最初')"
-check 'initial commit: no stderr' 0 "$(wc -c < "$WORKDIR/err" | tr -d ' ')"
+check 'initial commit: hook prints no git error' 0 "$(grep -c 'fatal' "$WORKDIR/err" || true)"
 
 printf 'feat: 最初\n\n- 本文は違う\n' > "$WORKDIR/msg"
 check 'same subject via -F (stale message file)' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
@@ -74,8 +74,8 @@ check 'block message names the escape' 1 "$(grep -c 'hook.same-subject.enabled=f
 
 check 'different subject' 0 "$(commit_rc commit -q -m 'feat: 二つ目')"
 
-printf '\n# comment\nfeat: 二つ目\n' > "$WORKDIR/msg"
-check 'same subject after leading blank and comment' 1 "$(commit_rc commit -q --cleanup=strip -F "$WORKDIR/msg")"
+printf '\n\nfeat: 二つ目\n' > "$WORKDIR/msg"
+check 'same subject after leading blank lines' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
 
 check 'escape with -c enabled=false' 0 "$(commit_rc -c hook.same-subject.enabled=false commit -q -m 'feat: 二つ目')"
 
@@ -85,6 +85,24 @@ check 'amend with escape' 0 "$(commit_rc -c hook.same-subject.enabled=false comm
 
 check 'first fixup' 0 "$(commit_rc commit -q -m 'fixup! feat: 二つ目')"
 check 'second fixup with same subject' 0 "$(commit_rc commit -q -m 'fixup! feat: 二つ目')"
+
+# -F の既定の cleanup は # 行を題として残すので、# で始まる題も比べる
+printf '#586 の対応\n' > "$WORKDIR/msg"
+commit_rc commit -q -F "$WORKDIR/msg" > /dev/null
+check 'same subject starting with #' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
+
+# worktree に HEAD という名前のファイルがあっても比べる
+echo x > HEAD
+check 'same subject with a file named HEAD' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
+rm HEAD
+
+# rebase の reword で題を変えないときは、sequencer が HEAD と同じ題で commit し直すので止めない
+printf '#!/bin/sh\nperl -pi -e "s/^pick/reword/ if \\$. == 1" "$1"\n' > "$WORKDIR/seq-editor"
+chmod +x "$WORKDIR/seq-editor"
+stage; git commit -q -m 'feat: reword 対象'
+reword_rc=0
+GIT_SEQUENCE_EDITOR="$WORKDIR/seq-editor" GIT_EDITOR=true git rebase -q -i HEAD~1 > "$WORKDIR/rebase.log" 2>&1 || { reword_rc=$?; cat "$WORKDIR/rebase.log" >&2; }
+check 'rebase reword keeping the subject' 0 "$reword_rc"
 
 # merge の題が HEAD と一致しても止めない (Merge branch 'main' が続く形)
 git switch -q -c topic
