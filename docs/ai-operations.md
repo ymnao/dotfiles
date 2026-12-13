@@ -1076,7 +1076,7 @@ sandbox 外では macOS 本来の `/var/folders/…/T/` に展開される(2026-
 2.1.321〜2.1.323 では既定の挙動として満たされている(再測定の表)。
 
 **根治の候補として `gh` を sandbox 内で動かす道は、2026-09-07 時点でも塞がって
-いる**。Keychain 依存は `GH_TOKEN` で外せる見込みだが、TLS 側は外せなかった —
+いる**。Keychain は障害ではない (PR #595 以降、token は sandbox 内からも読める。2026-12-13 実測) が、TLS 側は外せなかった —
 `SSL_CERT_FILE=/etc/ssl/cert.pem` を与えても `tls: failed to verify certificate:
 x509: OSStatus -26276` のまま(2026-08-04 実測)。Go は macOS では Security
 framework を使い、`SSL_CERT_FILE` を見ないため。**この経路を再提案する前に、
@@ -1167,10 +1167,11 @@ hook が入ったことで、`gh` を使う手順は次の形が書けなくな�
 cask と `brew install` は未実測。手順を書くときは「その script / target が sandbox 内で動くか」を
 別途確かめること。動かないものは user が sandbox 外で手動実行する前提にする。
 
-**除外リストを縮める方向は採っていない**。`gh *` は sandbox 内で認証が通らず
-(実測: `gh auth status` が `The token in keyring is invalid`。Keychain の項目の存在確認は通る
-例がある。[night-runner-isolation.md](night-runner-isolation.md) の「資格情報」)、
-TLS 検証も通らない(実測: 上記 OSStatus -26276)ため外せない。外すと `/pr`
+**除外リストを縮める方向は採っていない**。`gh *` は sandbox 内で TLS 検証が通らない
+(実測: 上記 OSStatus -26276)ため外せない。token は sandbox 内からも Keychain から読める
+(2026-12-13、gh 2.107.0 で `gh auth token` が exit 0)。このとき `gh auth status` が出す
+`The token in keyring is invalid` は、token の検証リクエストが TLS で落ちた結果の表示で、
+token の読み出しの失敗ではない。外すと `/pr`
 `/dev` `/next` `dependabot-bulk` が全滅する。`brew *` は sandbox 内で formula の取得までは通った(#393)が、
 `brew install` と cask は未実測。`docker *` / `pnpm test:e2e *` はこの repo では未使用だが、
 `claude/settings.json` は**全プロジェクト共通のユーザ設定**なので、この repo での
