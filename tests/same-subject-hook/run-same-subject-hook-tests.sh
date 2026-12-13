@@ -58,13 +58,13 @@ stage() {
   git add f
 }
 
-# hook は GIT_AUTHOR_DATE が HEAD の author date と同じ commit を amend として通すので、
-# 同じ秒に続けて打つテストでは commit ごとに別の日付を渡す (f の行数を時計に使う)
 run_rc() {
   local rc=0
   "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
   echo "$rc"
 }
+# hook は GIT_AUTHOR_DATE が HEAD の author date と同じ commit を amend として通すので、
+# 同じ秒に続けて打つテストでは commit ごとに別の日付を渡す (f の行数を時計に使う)
 commit_rc() { stage; run_rc env GIT_AUTHOR_DATE="@$((1500000000 + $(wc -l < f))) +0900" git "$@"; }
 # amend は git が HEAD の日付を渡すので、日付を渡さずに打つ
 amend_rc() { stage; run_rc git "$@"; }
@@ -128,6 +128,21 @@ echo resolved > g; git add g
 pick_rc=0
 GIT_EDITOR=true git cherry-pick --continue > "$WORKDIR/pick.log" 2>&1 || { pick_rc=$?; cat "$WORKDIR/pick.log" >&2; }
 check 'cherry-pick --continue with same subject as HEAD' 0 "$pick_rc"
+
+# rebase が衝突で止まった後に素の git commit で解くときも止めない。reword と違って日付が HEAD と
+# 別になるので、rebase の途中であることでしか見分けられない
+git switch -q -c rebase-src HEAD~2
+echo src > h; git add h; GIT_AUTHOR_DATE='@1400000200 +0900' git commit -q -m 'feat: rebase の題'
+git switch -q main
+echo main > h; git add h; GIT_AUTHOR_DATE='@1400000300 +0900' git commit -q -m 'feat: rebase の題'
+git switch -q rebase-src
+git rebase main > /dev/null 2>&1 || true
+echo resolved > h; git add h
+rebase_rc=0
+git commit -q --no-edit > "$WORKDIR/rebase-commit.log" 2>&1 || { rebase_rc=$?; cat "$WORKDIR/rebase-commit.log" >&2; }
+check 'commit during a stopped rebase with same subject as HEAD' 0 "$rebase_rc"
+GIT_EDITOR=true git rebase --continue > /dev/null 2>&1 || true
+git switch -q main
 
 # 各 repo の .git/hooks/commit-msg も並んで走る (core.hooksPath で上書きしていない)
 printf '#!/bin/sh\ntouch "%s"\n' "$WORKDIR/legacy-ran" > .git/hooks/commit-msg

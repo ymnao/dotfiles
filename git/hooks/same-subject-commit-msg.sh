@@ -16,7 +16,8 @@ head_subject=$(git log -1 --no-show-signature --format=%B HEAD -- | sed -n 1p)
 [ "$subject" = "$head_subject" ] || exit 0
 
 # amend (と -C HEAD) は git が HEAD の author date を GIT_AUTHOR_DATE に入れて hook を呼ぶので、それで見分けて止めない
-# (2026-12-13 実測)。HEAD と同じ秒に打った通常の commit も素通りするが、狙う事故は後の tool 呼び出しで起きるので許す
+# (2026-12-13 実測)。author date を変える amend (--reset-author / --date) は見分けられずに止まる。
+# HEAD と同じ秒に打った通常の commit も素通りするが、狙う事故は後の tool 呼び出しで起きるので許す
 [ "${GIT_AUTHOR_DATE:-}" = "@$(git log -1 --no-show-signature --format=%ad --date=raw HEAD --)" ] && exit 0
 
 # merge・cherry-pick・revert・rebase の途中は、前の commit の題を引き継ぐのが普通なので止めない
