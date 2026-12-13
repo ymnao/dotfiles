@@ -265,7 +265,7 @@ user の `gh` で行う。
 - `allowRead` では、実行ディレクトリ・`~/.claude-night`・dotfiles の
   `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
   textlint。中では `gh` を打たないので hook からは使わない。外すかは試運転で決める)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
-  `codex/review-prompts/` だけを開ける。dotfiles のチェックアウト
+  `codex/review-prompts/`・`git/hooks/` (同じ題の commit を止める hook。中の git の設定から絶対パスで呼ぶ。#598) だけを開ける。dotfiles のチェックアウト
   全体は開けない (gitignore された `HANDOFF.md` や `.claude/settings.local.json` を含むため)。
   `~/.claude` は日常のセッションの記録を含むので開けない (実測の構成は開けずに動いた)。例外は `~/.claude/skills`
   だけで、`/pr` が skill のスクリプトを `$HOME/.claude/skills/...` のパスで呼ぶため開ける。

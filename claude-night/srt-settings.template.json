@@ -15,6 +15,7 @@
       "{DOTFILES}/claude-night/settings.json",
       "{DOTFILES}/node_modules",
       "{DOTFILES}/scripts/lib",
+      "{DOTFILES}/git/hooks",
       "{DOTFILES}/codex/review-prompts",
       "~/.claude-night",
       "~/.claude/skills"

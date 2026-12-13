@@ -11,7 +11,8 @@ set -euo pipefail
 #   2. PR の候補: 中には偽の token と中継の URL だけを渡し、GitHub の token も呼び出し元の環境も渡さない。
 #      issue は App の token で読み、書き込み権限のある人のコメントだけを渡す。bundle を外で取り込んで照合し、
 #      push も PR の作成もせずに pending に登録する。GitHub への書き込みを 1 つも打たない。
-#      実行ディレクトリを work/ から runs/ へ移し、srt の中から書けた clone/ tmp/ config/ out/ を消す
+#      実行ディレクトリを work/ から runs/ へ移し、srt の中から書けた clone/ tmp/ config/ out/ を消す。
+#      中の git の設定は、同じ題の commit を止める hook を呼ぶ
 #   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、PR の候補にせず止めた理由を登録する
 #   4. /dev が止めた: 止めた理由を pending に登録する (照合に当たれば理由を載せない)
 #   5. 材料が無い・turn と時間の上限・シグナル: PR の候補にせず止めた理由を登録する
@@ -447,6 +448,25 @@ check "pr: git の attributes を無いファイルへ向ける" has_line "	attr
 check "pr: 中の git に credential helper を持たせない" not contains "git-credential" "$RUN/git/config"
 check "pr: commit のメールは App の bot の noreply" has_line "	email = 1+night-bot[bot]@users.noreply.github.com" "$RUN/git/config"
 check "pr: commit の名前は App の bot" has_line "	name = night-bot[bot]" "$RUN/git/config"
+check "pr: allowRead に同じ題の commit を止める hook の置き場がある" \
+  jq_ok --arg d "$REPO_ROOT" '.filesystem.allowRead | index("\($d)/git/hooks")' "$C/log/srt-settings.json"
+# 生成した global の設定だけで commit を 2 回打ち、2 回目 (同じ題) が hook で止まること
+hook_repo="$C/hook-repo"
+git init -q "$hook_repo"
+git -C "$hook_repo" config gc.auto 0
+git -C "$hook_repo" config maintenance.auto false
+# hook は author date が HEAD と同じ commit を amend として通すので、同じ秒に打っても揃わないよう日付を変える
+hook_commit() {
+  echo x >> "$hook_repo/f"
+  git -C "$hook_repo" add f
+  env GIT_AUTHOR_DATE="$1" GIT_CONFIG_GLOBAL="$RUN/git/config" GIT_CONFIG_NOSYSTEM=1 \
+    git -C "$hook_repo" commit -q -m same > /dev/null 2> "$C/hook-err"
+}
+RC=0; hook_commit '@1500000000 +0900' || RC=$?
+check "pr: 中の git の設定で 1 回目の commit は通る" eq "$RC" 0
+RC=0; hook_commit '@1500000001 +0900' || RC=$?
+check "pr: 中の git の設定で同じ題の 2 回目の commit は止まる" eq "$RC" 1
+check "pr: 止めたのは same-subject の hook" contains "題が直前の commit (HEAD) と同じ" "$C/hook-err"
 # pending への登録 (公開は朝に night-publish.sh が行う)
 check "pr: PR の候補として pending に登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
 check "pr: pending に repo と issue" eq "$(cat "$PEND/repo" "$PEND/issue" 2>/dev/null | tr '\n' ' ')" "ymnao/example 42 "
