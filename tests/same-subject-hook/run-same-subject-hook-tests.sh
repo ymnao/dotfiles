@@ -40,7 +40,7 @@ EOF
 git config -f "$WORKDIR/gitconfig" hook.same-subject.command "$command"
 
 export GIT_CONFIG_GLOBAL="$WORKDIR/gitconfig" GIT_CONFIG_NOSYSTEM=1
-unset XDG_CONFIG_HOME
+unset XDG_CONFIG_HOME GIT_AUTHOR_DATE
 export HOME="$WORKDIR/home"
 mkdir -p "$HOME/.config/git"
 ln -s "$REPO_ROOT/git/hooks" "$HOME/.config/git/hooks"
@@ -112,7 +112,8 @@ check 'rebase reword keeping the subject' 0 "$reword_rc"
 git switch -q -c topic
 stage; git commit -q -m 'feat: topic'
 git switch -q main
-stage; git commit -q -m 'feat: main 側'
+# HEAD を過去の日付にして、amend として通る経路と区別する
+stage; GIT_AUTHOR_DATE='@1400000400 +0900' git commit -q -m 'feat: main 側'
 merge_rc=0
 git merge -q --no-ff -m 'feat: main 側' topic > /dev/null 2>&1 || merge_rc=$?
 check 'merge with same subject as HEAD' 0 "$merge_rc"
