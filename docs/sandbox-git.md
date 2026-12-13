@@ -139,8 +139,9 @@ ref を作れずに止まる (2026-10-22 実測)。
 - clone 側には本体の `.git/config` にある `user.email` が無い。本体の
   `git config user.email` の値 (GitHub の noreply アドレス) を clone に設定してから
   commit する。私用アドレスのまま push すると GitHub のメール保護 (GH007) で
-  拒否される (2026-10-22 実測)。Claude Code の sandbox では、clone 側の push も「認証が要る network 操作」の節の
-  とおり通らないので、user が clone のディレクトリで打つ
+  拒否される (2026-10-22 実測)
+- Claude Code の sandbox では clone 側の push も通らない (推定。
+  [認証が要る network 操作](#認証が要る-network-操作は-claude-code-の-sandbox-内では通らない))
 - PR 作成は worktree の 3 と同じく `gh pr create -R … --head <branch>` になり、
   verify-ci-before-pr hook に止められる
 - merge しても本体の作業ツリーは変わらない。`~/.claude/` 配下に展開される資産
