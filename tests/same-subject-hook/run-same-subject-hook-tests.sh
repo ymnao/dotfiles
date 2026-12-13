@@ -58,7 +58,17 @@ stage() {
   git add f
 }
 
+# hook は GIT_AUTHOR_DATE が HEAD の author date と同じ commit を amend として通すので、
+# 同じ秒に続けて打つテストでは commit ごとに別の日付を渡す (f の行数を時計に使う)
 commit_rc() {
+  stage
+  local rc=0
+  GIT_AUTHOR_DATE="@$((1500000000 + $(wc -l < f))) +0900" git "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
+  echo "$rc"
+}
+
+# amend は git が HEAD の日付を渡すので、日付を渡さずに打つ
+amend_rc() {
   stage
   local rc=0
   git "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
@@ -79,9 +89,9 @@ check 'same subject after leading blank lines' 1 "$(commit_rc commit -q -F "$WOR
 
 check 'escape with -c enabled=false' 0 "$(commit_rc -c hook.same-subject.enabled=false commit -q -m 'feat: 二つ目')"
 
-# amend は hook から見分けられないので止まる (issue #586 の決定)
-check 'amend --no-edit is blocked' 1 "$(commit_rc commit -q --amend --no-edit)"
-check 'amend with escape' 0 "$(commit_rc -c hook.same-subject.enabled=false commit -q --amend --no-edit)"
+check 'amend --no-edit passes' 0 "$(amend_rc commit -q --amend --no-edit)"
+check 'amend -m with same subject passes' 0 "$(amend_rc commit -q --amend -m 'feat: 二つ目')"
+check 'same subject after amend is blocked' 1 "$(commit_rc commit -q -m 'feat: 二つ目')"
 
 check 'first fixup' 0 "$(commit_rc commit -q -m 'fixup! feat: 二つ目')"
 check 'second fixup with same subject' 0 "$(commit_rc commit -q -m 'fixup! feat: 二つ目')"
