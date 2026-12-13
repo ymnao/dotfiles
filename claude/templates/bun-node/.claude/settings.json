@@ -23,7 +23,13 @@
       "Bash(bun pm trust *)",
       "Bash(bunx *)",
       "Bash(bun x *)",
-      "Bash(npx *)"
+      "Bash(npx *)",
+      "Edit(node_modules/**)",
+      "Edit(bun.lockb)",
+      "Edit(bun.lock)",
+      "Edit(pnpm-lock.yaml)",
+      "Edit(package-lock.json)",
+      "Edit(yarn.lock)"
     ],
     "deny": [
       "Bash(bun install -g *)",
@@ -33,12 +39,6 @@
       "Bash(npm publish:*)",
       "Edit(.env)",
       "Edit(.env.*)",
-      "Edit(node_modules/**)",
-      "Edit(bun.lockb)",
-      "Edit(bun.lock)",
-      "Edit(pnpm-lock.yaml)",
-      "Edit(package-lock.json)",
-      "Edit(yarn.lock)",
       "Read(.env)",
       "Read(.env.*)"
     ]

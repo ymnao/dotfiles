@@ -22,7 +22,14 @@
       "Bash(yarn update *)",
       "Bash(yarn upgrade *)",
       "Bash(yarn dlx *)",
-      "Bash(npx *)"
+      "Bash(npx *)",
+      "Edit(node_modules/**)",
+      "Edit(yarn.lock)",
+      "Edit(pnpm-lock.yaml)",
+      "Edit(package-lock.json)",
+      "Edit(.pnp.cjs)",
+      "Edit(.pnp.loader.mjs)",
+      "Edit(.yarn/cache/**)"
     ],
     "deny": [
       "Bash(yarn global add *)",
@@ -32,13 +39,6 @@
       "Bash(npm publish:*)",
       "Edit(.env)",
       "Edit(.env.*)",
-      "Edit(node_modules/**)",
-      "Edit(yarn.lock)",
-      "Edit(pnpm-lock.yaml)",
-      "Edit(package-lock.json)",
-      "Edit(.pnp.cjs)",
-      "Edit(.pnp.loader.mjs)",
-      "Edit(.yarn/cache/**)",
       "Read(.env)",
       "Read(.env.*)"
     ]

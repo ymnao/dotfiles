@@ -19,7 +19,10 @@
       "Bash(uv tool install *)",
       "Bash(pip install:*)",
       "Bash(pip3 install:*)",
-      "Bash(python -m pip install:*)"
+      "Bash(python -m pip install:*)",
+      "Edit(uv.lock)",
+      "Edit(.venv/**)",
+      "Edit(__pycache__/**)"
     ],
     "deny": [
       "Bash(uv publish:*)",
@@ -32,9 +35,6 @@
       "Bash(python -m pip install --user *)",
       "Edit(.env)",
       "Edit(.env.*)",
-      "Edit(uv.lock)",
-      "Edit(.venv/**)",
-      "Edit(__pycache__/**)",
       "Read(.env)",
       "Read(.env.*)"
     ]

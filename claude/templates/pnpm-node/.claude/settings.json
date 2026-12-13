@@ -21,7 +21,11 @@
       "Bash(npx *)",
       "Bash(pnpm add *)",
       "Bash(pnpm remove *)",
-      "Bash(pnpm update *)"
+      "Bash(pnpm update *)",
+      "Edit(node_modules/**)",
+      "Edit(pnpm-lock.yaml)",
+      "Edit(package-lock.json)",
+      "Edit(yarn.lock)"
     ],
     "deny": [
       "Bash(npm install -g *)",
@@ -30,10 +34,6 @@
       "Bash(pnpm publish:*)",
       "Edit(.env)",
       "Edit(.env.*)",
-      "Edit(node_modules/**)",
-      "Edit(pnpm-lock.yaml)",
-      "Edit(package-lock.json)",
-      "Edit(yarn.lock)",
       "Read(.env)",
       "Read(.env.*)"
     ]
