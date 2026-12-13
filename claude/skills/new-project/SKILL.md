@@ -93,8 +93,16 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
    - `.claude/stop-gate.conf`: 数秒で終わる lint / test があれば、そのコマンドを 1 行で置く。
      無ければ置かない
    - `.claude/backlog.conf`: 置かない (在庫が問題になってから入れる)
-6. `git -C <repo-dir> add -A` → `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) →
-   承認を取ってから `git -C <repo-dir> push origin HEAD`
+6. stage するのは step 3 で書いたファイルだけにする。`add -A` は使わない — 既存フォルダの場合、
+   user が先に置いたファイルまで初回 commit に入り、そのまま push される:
+   `git -C <repo-dir> add -- CLAUDE.md .claude/settings.json .gitignore README.md .github/workflows/ci.yml`
+   (`.claude/stop-gate.conf` を置いたら末尾に足す)
+   - **既存フォルダの場合だけ**、commit の前に `git -C <repo-dir> status --short` を user に見せ、
+     まだ stage されていないファイル (step 3 で書いていないもの) を初回 commit に入れるかを聞く。
+     入れると言われたものだけ `git -C <repo-dir> add -- <path>...` で足す。新規 clone の場合は聞かない
+
+   `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) → 承認を取ってから
+   `git -C <repo-dir> push origin HEAD`
 7. CI の結果を見る: `git -C <repo-dir> rev-parse HEAD` で SHA を取り、
    `gh run list --repo <owner>/<name> --commit <SHA> --limit 1 --json databaseId --jq '.[0].databaseId'`
    で id を取る。出力が空なら run がまだ登録されていないので、少し待って打ち直す
