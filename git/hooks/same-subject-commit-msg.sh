@@ -5,7 +5,6 @@
 set -eu
 
 git rev-parse --verify --quiet HEAD >/dev/null || exit 0
-[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
 
 subject=$(git stripspace --strip-comments < "$1" | sed -n 1p)
 case $subject in
@@ -14,6 +13,7 @@ esac
 
 head_subject=$(git log -1 --format=%B HEAD | sed -n 1p)
 [ "$subject" = "$head_subject" ] || exit 0
+[ -f "$(git rev-parse --git-path MERGE_HEAD)" ] && exit 0
 
 cat >&2 <<EOF
 commit-msg: 題が直前の commit (HEAD) と同じなので止めた: $subject

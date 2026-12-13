@@ -53,9 +53,13 @@ git config maintenance.auto false
 
 # 毎回ファイルを変えて、メッセージ以外の理由で commit が失敗しないようにする。
 # $(...) の中で呼ぶので、回数はシェル変数ではなくファイルに追記して数える
-commit_rc() {
+stage() {
   echo x >> f
   git add f
+}
+
+commit_rc() {
+  stage
   local rc=0
   git "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
   echo "$rc"
@@ -84,9 +88,9 @@ check 'second fixup with same subject' 0 "$(commit_rc commit -q -m 'fixup! feat:
 
 # merge の題が HEAD と一致しても止めない (Merge branch 'main' が続く形)
 git switch -q -c topic
-commit_rc commit -q -m 'feat: topic' > /dev/null
+stage; git commit -q -m 'feat: topic'
 git switch -q main
-commit_rc commit -q -m 'feat: main 側' > /dev/null
+stage; git commit -q -m 'feat: main 側'
 merge_rc=0
 git merge -q --no-ff -m 'feat: main 側' topic > /dev/null 2>&1 || merge_rc=$?
 check 'merge with same subject as HEAD' 0 "$merge_rc"
@@ -94,7 +98,7 @@ check 'merge with same subject as HEAD' 0 "$merge_rc"
 # 各 repo の .git/hooks/commit-msg も並んで走る (core.hooksPath で上書きしていない)
 printf '#!/bin/sh\ntouch "%s"\n' "$WORKDIR/legacy-ran" > .git/hooks/commit-msg
 chmod +x .git/hooks/commit-msg
-commit_rc commit -q -m 'feat: legacy' > /dev/null
+stage; git commit -q -m 'feat: legacy'
 check 'repo .git/hooks/commit-msg still runs' yes "$([ -f "$WORKDIR/legacy-ran" ] && echo yes || echo no)"
 rm .git/hooks/commit-msg
 
