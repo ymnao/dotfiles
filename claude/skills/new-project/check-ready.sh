@@ -5,7 +5,7 @@ set -euo pipefail
 # 項目ごとに OK / NG で出し、NG が 1 つでもあれば exit 1。
 #
 # GitHub 側 (ruleset・ラベル) はここでは見ない。Claude Code の Bash tool から
-# bash 経由で GitHub CLI を呼ぶと Keychain の認証が切れて必ず失敗するため、
+# bash 経由で GitHub CLI を呼ぶと sandbox 内で走り TLS 検証で必ず失敗するため、
 # その確認は SKILL.md の step 6 で単独のコマンドとして打つ。
 #
 # Usage: check-ready.sh [<dir>]   (既定はカレントディレクトリ)

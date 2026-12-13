@@ -13,8 +13,7 @@
 #
 # 設計メモ:
 #   Claude Code sandbox の excludedCommands は top-level の Bash コマンドにしか適用されず、
-#   hook 内から gh の HTTP API を直叩きすると macOS Keychain アクセスが遮断され
-#   TLS 検証エラー (OSStatus -26276) で死ぬ。回避のため
+#   hook 内から gh の HTTP API を直叩きすると TLS 検証エラー (OSStatus -26276) で死ぬ。回避のため
 #   gh auth token (Keychain READ は通る) で token 取得 → curl で API 直叩きに統一する。
 #
 
