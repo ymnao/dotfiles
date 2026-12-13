@@ -150,7 +150,7 @@ node_bin="${NIGHT_NODE_BIN:-$(command -v node || true)}"
 [[ -n "$node_bin" ]] || die "node が PATH に無い"
 claude_bin="${NIGHT_CLAUDE_BIN:-$(command -v claude || true)}"
 [[ -n "$claude_bin" ]] || die "claude が PATH に無い"
-# Why not PATH 上のパスのまま: ~ の下の symlink (native installer の ~/.local/bin/claude など) は denyRead に当たり、srt の中から辿れない
+# Why not PATH 上のパスのまま: ~ の下の symlink は denyRead に当たり、srt の中から辿れない (実体も ~ の下なら allowRead が別に要る)
 claude_bin="$(resolve_link "$claude_bin")"
 
 # 秘密はシェル変数にだけ置き、export しない。外の gh には 1 コマンドずつ前置きで渡す
