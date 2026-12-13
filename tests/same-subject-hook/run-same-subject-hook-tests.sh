@@ -106,7 +106,7 @@ echo x > HEAD
 check 'same subject with a file named HEAD' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
 rm HEAD
 
-# rebase の reword で題を変えないときは、sequencer が HEAD と同じ題で commit し直すので止めない
+# rebase の reword で題を変えないときは、HEAD と同じ題と日付で commit し直すので止めない
 printf '#!/bin/sh\nperl -pi -e "s/^pick/reword/ if \\$. == 1" "$1"\n' > "$WORKDIR/seq-editor"
 chmod +x "$WORKDIR/seq-editor"
 stage; git commit -q -m 'feat: reword 対象'
@@ -122,6 +122,18 @@ stage; git commit -q -m 'feat: main 側'
 merge_rc=0
 git merge -q --no-ff -m 'feat: main 側' topic > /dev/null 2>&1 || merge_rc=$?
 check 'merge with same subject as HEAD' 0 "$merge_rc"
+
+# cherry-pick の衝突を解いて --continue するときは、取り込む commit の題を引き継ぐので止めない。
+# 取り込む側と HEAD を別の日付にして、amend として通る経路と区別する
+git switch -q -c pick-src
+echo src > g; git add g; GIT_AUTHOR_DATE='@1400000000 +0900' git commit -q -m 'feat: 同じ題'
+git switch -q main
+echo main > g; git add g; GIT_AUTHOR_DATE='@1400000100 +0900' git commit -q -m 'feat: 同じ題'
+git cherry-pick pick-src > /dev/null 2>&1 || true
+echo resolved > g; git add g
+pick_rc=0
+GIT_EDITOR=true git cherry-pick --continue > "$WORKDIR/pick.log" 2>&1 || { pick_rc=$?; cat "$WORKDIR/pick.log" >&2; }
+check 'cherry-pick --continue with same subject as HEAD' 0 "$pick_rc"
 
 # 各 repo の .git/hooks/commit-msg も並んで走る (core.hooksPath で上書きしていない)
 printf '#!/bin/sh\ntouch "%s"\n' "$WORKDIR/legacy-ran" > .git/hooks/commit-msg
