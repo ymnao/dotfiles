@@ -91,12 +91,16 @@ push されるのを防ぐ。経緯: #589):
 
 ### 3. 初期ファイル (main への直接 push はこの 1 回だけ)
 
-1. `bash <dotfiles>/scripts/claude-init.sh --dir <repo-dir> --template <claude テンプレート>` で
-   CLAUDE.md と `.claude/settings.json` (権限) をコピーし、`.gitignore` に
-   `.claude/settings.local.json` を足す。テンプレートが無い言語なら、近いテンプレートの
-   2 ファイルに倣って手で書き、`.gitignore` の行も手で足す
+1. `<dotfiles>/claude/templates/<claude テンプレート>/.claude/settings.json` (権限) を Read し、
+   `<repo-dir>/.claude/settings.json` へ Write tool で置く。続けて
+   `bash <dotfiles>/scripts/claude-init.sh --dir <repo-dir> --template <claude テンプレート>` で
+   CLAUDE.md をコピーし、`.gitignore` に `.claude/settings.local.json` を足す (settings は
+   「Exists」で飛ばされる)。settings を先に Write tool で置くのは、sandbox 内の Bash からは
+   `.claude/settings.json` に書けず `claude-init.sh` の `cp` が exit 1 で止まるため (#604)。
+   テンプレートが無い言語なら、近いテンプレートの 2 ファイルに倣って手で書き、`.gitignore` の行も手で足す
 2. CLAUDE.md のコマンド表と `.claude/settings.json` の権限を、step 1 で決めた言語・PM の
-   実際のコマンドに合わせて直す
+   実際のコマンドに合わせて直す。PM が書くファイル (lock・依存のディレクトリ) の `Edit(...)` は
+   deny ではなく ask に置く (`Edit` の deny は sandbox の書き込み禁止にも入り、PM が lock を書けなくなる。#604)
 3. README を step 1 の下書きで書く
 4. `.github/workflows/ci.yml` を 1 本書く。中身は CLAUDE.md のコマンド表にある
    lint / test を実行するだけにし、`on:` は `push` (branches: `<branch>`) と `pull_request` の
