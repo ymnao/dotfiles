@@ -17,8 +17,7 @@
       "{DOTFILES}/scripts/lib",
       "{DOTFILES}/codex/review-prompts",
       "~/.claude-night",
-      "~/.claude/skills",
-      "~/.local/share/claude"
+      "~/.claude/skills"
     ],
     "allowWrite": [
       "{RUN}/clone",

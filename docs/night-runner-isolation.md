@@ -259,7 +259,10 @@ user の `gh` で行う。
   秘密がありうるため (推測)。中の `TMPDIR` は実行ディレクトリの `tmp/` にしている
 - dotfiles の `claude/skills/synced/` (gitignore 済み。claude.ai のアカウントから同期した skill) も塞ぐ。`allowRead` の
   `claude/` の中だが、より細かい `denyRead` は効く (README)。public にする前提の内容ではない
-- `allowRead` では、実行ディレクトリ・`~/.claude-night`・`~/.local/share/claude` (claude の本体)・dotfiles の
+- claude の本体は Homebrew の cask (`/opt/homebrew/Caskroom/claude-code@latest/`) で home の外にあり、`denyRead` に
+  当たらないので `allowRead` に書かない。2026-12-13 に、`--print-srt-settings` の設定の `srt` の中で Caskroom の
+  `claude --version` が 2.1.346 を返した。native installer の `~/.local/share/claude` は #590 で消し、開けるのもやめた
+- `allowRead` では、実行ディレクトリ・`~/.claude-night`・dotfiles の
   `claude/` と `agents/` (共有する skill / hook / rules / agents の symlink 先)・`node_modules/` (`lint-gh-body.sh` の
   textlint。中では `gh` を打たないので hook からは使わない。外すかは試運転で決める)・`claude-night/settings.json`・`scripts/lib/` (内側のスクリプトと、codex-review が読む `log.sh`)・
   `codex/review-prompts/` だけを開ける。dotfiles のチェックアウト

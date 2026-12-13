@@ -261,7 +261,7 @@ case "${STUB_CLAUDE:-pr}" in
 esac
 EOF
 chmod +x "$STUB"/* "$RELAY_STUB"
-# ~/.local/bin/claude と同じく symlink で渡し、resolve_link が相対の link を 2 段辿ることを見る
+# /opt/homebrew/bin/claude と同じく symlink で渡し、resolve_link が相対の link を 2 段辿ることを見る
 mkdir -p "$STUB/links"
 ln -s ../claude "$STUB/links/claude-real"
 ln -s claude-real "$STUB/links/claude"
