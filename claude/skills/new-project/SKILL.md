@@ -75,18 +75,14 @@ cd "<repo-dir>"; and git init -b <branch>; and git remote add origin <url>; and 
 HANDOFF.md はグローバル gitignore でコミットされないので、残したい内容は step 3 で
 README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 
-user が先に置いたファイルは、step 3 で何か書く前にここで仕分ける (step 3.6 の `add -A` に
-user のファイルが入って push されるのを防ぐ。後から「agent が書いたもの」を並べる形は、
-step 3 で書くものが言語や rule で変わるので漏れる — issue #589):
+user が先に置いたファイルは、step 3 で何か書く前にここで仕分ける (step 3.6 の `add -A` で
+push されるのを防ぐ。経緯: #589):
 
 1. `git -C <repo-dir> -c core.quotePath=false status --short --untracked-files=all` を user に見せ、
-   初回 commit に入れないファイルを聞く (1 ファイル 1 行・日本語名もそのまま出る形にしている)。
-   step 3 で書くファイル (CLAUDE.md・`.claude/settings.json`・README.md・`.github/` 配下) と同じ名前の
-   ものがあれば、step 3 で書き換わって commit に入ることを伝え、先に移すかを聞く
-2. 入れないと言われたものを、`<repo-dir>/.git/info/exclude` に 1 行 1 パスで Edit tool で追記する
-   (`.gitignore` と違い commit されない。後の commit の `add -A` でも入らない)。行は gitignore の書式なので、
-   先頭に `/` を付け (付けないと下位ディレクトリの同名ファイルまで外れる)、`*` `?` `[` `\` は前に `\` を足す。
-   無ければ何も足さない
+   初回 commit に入れないファイルを 1 回で聞く。step 3.1〜3.5 で書くファイルと同じ名前のものには
+   印を付け、step 3 で書き換わって commit に入るので先に移すかも同じ質問で聞く
+2. 入れないものを `<repo-dir>/.git/info/exclude` に 1 行 1 パスで追記する (commit されず、後の `add -A` でも
+   入らない)。gitignore の書式なので先頭に `/` を付け、`*` `?` `[` `\` は前に `\` を足す。無ければ何も足さない
 
 ### 3. 初期ファイル (main への直接 push はこの 1 回だけ)
 
