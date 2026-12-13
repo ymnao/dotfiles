@@ -43,6 +43,13 @@
 [color]
 	ui = auto
 
+# core.hooksPath にしないのは、各 repo の .git/hooks を読まなくなるため。config の hook は Git 2.54+ で
+# .git/hooks と並んで走る。スクリプトが未配置 (make link の前) なら commit を止めずに警告だけ出す。
+# 値の ; はコメント扱いになるので引用符で囲む
+[hook "same-subject"]
+	event = commit-msg
+	command = "test -x ~/.config/git/hooks/same-subject-commit-msg.sh || { echo 'same-subject: ~/.config/git/hooks が未配置。make link を打つ' >&2; exit 0; }; ~/.config/git/hooks/same-subject-commit-msg.sh"
+
 [alias]
 	st = status
 	co = checkout

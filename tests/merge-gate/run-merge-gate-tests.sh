@@ -7,6 +7,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
 GATE="$REPO_ROOT/claude/skills/pr/scripts/merge-gate.sh"
 
+# user の global 設定 (git/config の same-subject hook など) を fixture の commit に持ち込まない
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_SYSTEM=/dev/null
+
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/merge-gate.XXXXXX")"
 cleanup() { rm -rf "$WORKDIR"; }
 trap cleanup EXIT
