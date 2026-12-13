@@ -73,7 +73,8 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 
 `srt` の README には、macOS の Keychain を遮断するかどうかの記載が無い。組み込み sandbox の中では
 `gh auth status` が失敗する ([ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))
-が、`srt` も同じとは限らないので、実装の前に確かめた。
+が、`srt` も同じとは限らないので、実装の前に確かめた (2026-11-20 時点の動機。組み込み sandbox での
+失敗の原因は、2026-12-13 の実測で Keychain ではなく TLS 検証と分かった)。
 
 | 設定の `denyRead` | 実行したもの | 結果 |
 |---|---|---|
