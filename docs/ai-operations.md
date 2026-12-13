@@ -1076,7 +1076,7 @@ sandbox 外では macOS 本来の `/var/folders/…/T/` に展開される(2026-
 2.1.321〜2.1.323 では既定の挙動として満たされている(再測定の表)。
 
 **根治の候補として `gh` を sandbox 内で動かす道は、2026-09-07 時点でも塞がって
-いる**。Keychain は今の設定では障害ではない (下記「除外リストを縮める方向」) が、TLS 側は外せなかった —
+いる**。Keychain からの token の読み取りは 2026-12-13 の設定では障害ではない (下記「除外リストを縮める方向」) が、TLS 側は外せなかった —
 `SSL_CERT_FILE=/etc/ssl/cert.pem` を与えても `tls: failed to verify certificate:
 x509: OSStatus -26276` のまま(2026-08-04 実測)。Go は macOS では Security
 framework を使い、`SSL_CERT_FILE` を見ないため。**この経路を再提案する前に、
