@@ -9,7 +9,7 @@ sandbox 内の git は、次の 2 種類のエラーを出しながら**本体�
 
 1. config を書くサブコマンド (`push -u` / `branch -d` 等) は、sandbox が repo の
    `.git/config` を lock できないため `error: could not lock config file .git/config` を出す
-2. proxy を通る network 操作 (`fetch` / `ls-remote` 等) は、`-u` の有無や
+2. proxy を通る network 操作 (`push` / `fetch` / `ls-remote` 等) は、`-u` の有無や
    config と関係なく `fatal: failed to store: 100001` を出す。git は通信の成功後に、
    sandbox が注入した proxy URL の資格情報を credential helper に保存しようとする
    (`http.c` の `credential_approve(&proxy_auth)`) が、proxy のホストに当たる system の
@@ -33,10 +33,11 @@ credential helper (`gh auth git-credential`) は sandbox 内では Keychain を�
 認証が要る操作だけが落ちる (2026-12-12〜13 実測):
 
 - `git push --dry-run origin main` は exit 128 (`could not read Username`。入れる前は exit 0)
-- private repo への `git ls-remote` も exit 128。上の「`git ls-remote` で成否を確かめる」も private repo ではできない
+- private repo への `git ls-remote` も exit 128。上の ls-remote の SHA による成否の確かめ方も、private repo ではできない
 - public repo (この repo) への `git ls-remote origin` は exit 0
 
-push と、private repo の fetch / pull / ls-remote は user が自分の shell で打つ。`git push *` は `excludedCommands` に
+private repo の fetch / pull も同じ helper を使うので通らない (推定)。push と、private repo の fetch / pull / ls-remote は
+user が自分の shell で打つ。skill の手順の直しは #592。`git push *` は `excludedCommands` に
 入れない (入れると pre-push hook ごと sandbox の外で走る (推定)。[ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))。
 
 ## 削除を拒否するパス
