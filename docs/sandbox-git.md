@@ -36,8 +36,8 @@ credential helper (`gh auth git-credential`) は sandbox 内では Keychain を�
 - private repo への `git ls-remote` も exit 128。上の ls-remote の SHA による成否の確かめ方も、private repo ではできない
 - public repo (この repo) への `git ls-remote origin` は exit 0
 
-private repo の fetch / pull も同じ helper を使うので通らない (推定)。push と、private repo の fetch / pull / ls-remote は
-user が自分の shell で打つ。skill の手順の直しは #592。`git push *` は `excludedCommands` に
+push と、private repo の fetch / pull / ls-remote (fetch / pull は同じ helper を使うので通らないと推定) は、user が
+自分の shell で打つ。push を手順に持つ skill は #592 で追従する。`git push *` は `excludedCommands` に
 入れない (入れると pre-push hook ごと sandbox の外で走る (推定)。[ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))。
 
 ## 削除を拒否するパス
