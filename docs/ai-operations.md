@@ -861,8 +861,8 @@ B-2 は docs の「要求されたパスか、解決先が一致すれば deny�
 その説明は合わない)。確認画面の文言は控えていない。**実測したのは Edit tool だけで、Write tool と NotebookEdit が止まるかは docs と CLI
 2.1.323 本体の文言に拠る**(許されたらファイルを上書きしてしまうため測っていない)。Edit
 ルールが Bash の書き込みにどう効くかも測っていない(Bash 経路は従来どおり sandbox が担当
-する)。その後 #604 で、project の `Edit` の deny は `/sandbox` の Writes denied に入り、ask は入らないことを
-確かめた(`claude/templates/README.md`)。
+する)。2026-12-14 に #604 の対応で、project の `Edit` の deny は `/sandbox` の Writes denied の一覧に入り、
+ask は入らないことを確かめた(`claude/templates/README.md`)。ask の下で Bash の書き込みが通るかは未測定。
 
 位置づけの変化:
 
