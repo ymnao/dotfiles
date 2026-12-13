@@ -99,7 +99,10 @@ paths:
   実例: issue #480 — 安全網の区切り文字に `]` が紛れ込み、テストは緑のまま、流し比べで
   初めて allow → block が見つかった。ymnao/artificial-market#477 — console script の判定を
   足したとき、`gh ... --repo ymnao/artificial-market --json` が毎回 ask になり (直した版との
-  流し比べで過去 12105 件のうち 298 件が ask → pass)、改行の直後の `uv run` が素通しに戻った
+  流し比べで過去 12105 件のうち 298 件が ask → pass)、改行の直後の `uv run` が素通しに戻った。
+  skill の手順が扱う対象 (stage するファイル・打つコマンド) を列挙で決めるときも、同じコーパスの
+  過去の実走と照らす。実例: #589 — 初回 commit で stage するファイルを列挙で決めたが、実走 2 件とも
+  列挙の外の `.github/dependabot.yml` を stage していて、PR #603 の途中で方式ごと替えた
 - **ロードは適用の必要条件であって十分条件ではない。** この項の適用漏れは
   `*.sh` 側でも起きている (issue #284)。この rule が context に
   入っていることを「検査した」の代わりにしない
