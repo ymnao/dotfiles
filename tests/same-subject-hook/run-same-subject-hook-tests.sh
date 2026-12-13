@@ -60,20 +60,14 @@ stage() {
 
 # hook は GIT_AUTHOR_DATE が HEAD の author date と同じ commit を amend として通すので、
 # 同じ秒に続けて打つテストでは commit ごとに別の日付を渡す (f の行数を時計に使う)
-commit_rc() {
-  stage
+run_rc() {
   local rc=0
-  GIT_AUTHOR_DATE="@$((1500000000 + $(wc -l < f))) +0900" git "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
+  "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
   echo "$rc"
 }
-
+commit_rc() { stage; run_rc env GIT_AUTHOR_DATE="@$((1500000000 + $(wc -l < f))) +0900" git "$@"; }
 # amend は git が HEAD の日付を渡すので、日付を渡さずに打つ
-amend_rc() {
-  stage
-  local rc=0
-  git "$@" > "$WORKDIR/out" 2> "$WORKDIR/err" || rc=$?
-  echo "$rc"
-}
+amend_rc() { stage; run_rc git "$@"; }
 
 check 'initial commit' 0 "$(commit_rc commit -q -m 'feat: 最初')"
 check 'initial commit: hook prints no git error' 0 "$(grep -c 'fatal' "$WORKDIR/err" || true)"
