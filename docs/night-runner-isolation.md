@@ -223,9 +223,8 @@ user の `gh` で行う。
 - 対話セッションの sandbox は、#588 で `~/Library/Keychains` を `denyRead` に入れた。sandbox 内の Bash から
   `security find-generic-password -s gh:github.com -w` (値は `/dev/null` へ) は、入れる前が exit 0、入れた後が
   exit 44 (2026-12-12)。公式 docs (code.claude.com/docs/en/sandboxing、2026-12-12 取得) は Keychain を
-  sandbox の既定の保護の対象外としている。同じ login keychain にある夜間用の鍵 (`night-run.*`) も、対話の sandbox 内からは
-  読めなくなる (推定。値を読む操作なので測っていない)。塞いだのは sandbox 内の
-  コードからの読み取りだけで、sandbox の外で動く `gh` の `gh auth token` は残る (推定。値が出るので実行していない。
+  sandbox の既定の保護の対象外としている。塞いだのは sandbox 内のコードからの読み取りで (同じ login keychain にある
+  夜間用の鍵 `night-run.*` も同じく読めなくなる。推定)、sandbox の外で動く `gh` の `gh auth token` は残る (推定。値が出るので実行していない。
   [ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))。
   sandbox 内の push への影響は [sandbox-git.md](sandbox-git.md)
 - 夜のランナーは、日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` を使わない。朝の `night-publish` は

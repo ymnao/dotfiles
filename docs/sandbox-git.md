@@ -7,7 +7,7 @@ branch -d / worktree) をするときの罠と回避手順。
 
 sandbox 内の git は、次の 2 種類のエラーを出しながら**本体の操作には成功する**。
 
-1. config を書くサブコマンド (`branch -d` 等) は、sandbox が repo の
+1. config を書くサブコマンド (`push -u` / `branch -d` 等) は、sandbox が repo の
    `.git/config` を lock できないため `error: could not lock config file .git/config` を出す
 2. proxy を通る network 操作 (`fetch` / `ls-remote` 等) は、`-u` の有無や
    config と関係なく `fatal: failed to store: 100001` を出す。git は通信の成功後に、
@@ -17,29 +17,27 @@ sandbox 内の git は、次の 2 種類のエラーを出しながら**本体�
    `-c credential.helper=` で helper を空にすると出ない)
 
 `fatal:` を失敗と読んで中断しない。成否はエラー出力ではなく**結果の状態**で確かめる
-(fetch は `git ls-remote` の remote SHA と手元の SHA の一致、削除は
-`git branch` の出力)。
+(push / fetch は `git ls-remote` の remote SHA と手元の SHA の一致、削除は
+`git branch` の出力)。push に `-u` を付けないのは、`.git/config` の lock 失敗 (上の 1) で
+upstream 設定の書き込みだけが `error: unable to write upstream branch configuration` を出すため。
+Claude Code の sandbox では、#588 以降 push が認証の段階で落ちる (下の節)。
 
 `git ls-remote --heads` には `refs/heads/` を付けた完全な ref を渡す。短い名前は ref の
 末尾一致になり、別ブランチの行を拾う (`git ls-remote --heads origin bump-actions` は
 `refs/heads/chore/bump-actions` を返す。`refs/heads/bump-actions` なら返さない)。
 
-## 認証が要る network 操作は sandbox 内では通らない
+## 認証が要る network 操作は Claude Code の sandbox 内では通らない
 
-#588 で `sandbox.filesystem.denyRead` に `~/Library/Keychains` を入れたため、github.com の
-credential helper (`gh auth git-credential`。global の gitconfig で system の helper を空にしてから足している) は、
-sandbox 内では Keychain を読めない。
+#588 で Claude Code の `sandbox.filesystem.denyRead` に `~/Library/Keychains` を入れたため、github.com の
+credential helper (`gh auth git-credential`) は sandbox 内では Keychain を読めない。public repo は認証なしで読めるので通り、
+認証が要る操作だけが落ちる (2026-12-12〜13 実測):
 
-| 操作 (sandbox 内) | 入れる前 | 入れた後 |
-|---|---|---|
-| `git push --dry-run origin main` | exit 0 | exit 128 (`could not read Username`) |
-| private repo への `git ls-remote` | 未測定 | exit 128 (`could not read Username`) |
-| public repo (この repo) への `git ls-remote origin` | 未測定 | exit 0 |
+- `git push --dry-run origin main` は exit 128 (`could not read Username`。入れる前は exit 0)
+- private repo への `git ls-remote` も exit 128。上の「`git ls-remote` で成否を確かめる」も private repo ではできない
+- public repo (この repo) への `git ls-remote origin` は exit 0
 
-(2026-12-12〜13 実測)。push と、private repo の fetch / pull / ls-remote は user が自分の shell で打つ。
-`git push *` を `excludedCommands` に入れると、pre-push hook を含めて行全体が sandbox の外で走る
-([ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路) の仕組みからの推定)
-ので入れない。
+push と、private repo の fetch / pull / ls-remote は user が自分の shell で打つ。`git push *` は `excludedCommands` に
+入れない (入れると pre-push hook ごと sandbox の外で走る (推定)。[ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))。
 
 ## 削除を拒否するパス
 
@@ -81,8 +79,8 @@ untracked として残り、以後の `git checkout` / `git merge` が「上書�
 `git init -b main` は hooks の sample のコピーで `Operation not permitted` になり、
 `--template=<空ディレクトリ>` で hooks を避けても `.git/config` を書けずに止まる
 (2026-09-25 に実測)。新規 repo は `git init` だけ user に依頼する (fish 構文で提示)。
-以降の add / commit と `gh repo create --source=<path> --push` は通る (後者は `gh` なので sandbox の外で走る)。
-単独の `git push` は上の「認証が要る network 操作」の節のとおり通らない。
+以降の add / commit / push と `gh repo create --source=<path> --push` は通る (Claude Code の sandbox では、
+単独の `git push` は #588 以降「認証が要る network 操作」の節のとおり通らない)。
 
 ## 既存ブランチ間の checkout で locked path が `M` で残る
 
