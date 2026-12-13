@@ -62,6 +62,7 @@ commit_rc() {
 }
 
 check 'initial commit' 0 "$(commit_rc commit -q -m 'feat: 最初')"
+check 'initial commit: no stderr' 0 "$(wc -c < "$WORKDIR/err" | tr -d ' ')"
 
 printf 'feat: 最初\n\n- 本文は違う\n' > "$WORKDIR/msg"
 check 'same subject via -F (stale message file)' 1 "$(commit_rc commit -q -F "$WORKDIR/msg")"
