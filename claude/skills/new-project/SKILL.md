@@ -75,6 +75,19 @@ cd "<repo-dir>"; and git init -b <branch>; and git remote add origin <url>; and 
 HANDOFF.md はグローバル gitignore でコミットされないので、残したい内容は step 3 で
 README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 
+user が先に置いたファイルは、step 3 で何か書く前にここで仕分ける (step 3.6 の `add -A` に
+user のファイルが入って push されるのを防ぐ。後から「agent が書いたもの」を並べる形は、
+step 3 で書くものが言語や rule で変わるので漏れる — issue #589):
+
+1. `git -C <repo-dir> -c core.quotePath=false status --short --untracked-files=all` を user に見せ、
+   初回 commit に入れないファイルを聞く (1 ファイル 1 行・日本語名もそのまま出る形にしている)。
+   step 3 で書くファイル (CLAUDE.md・`.claude/settings.json`・README.md・`.github/` 配下) と同じ名前の
+   ものがあれば、step 3 で書き換わって commit に入ることを伝え、先に移すかを聞く
+2. 入れないと言われたものを、`<repo-dir>/.git/info/exclude` に 1 行 1 パスで Edit tool で追記する
+   (`.gitignore` と違い commit されない。後の commit の `add -A` でも入らない)。行は gitignore の書式なので、
+   先頭に `/` を付け (付けないと下位ディレクトリの同名ファイルまで外れる)、`*` `?` `[` `\` は前に `\` を足す。
+   無ければ何も足さない
+
 ### 3. 初期ファイル (main への直接 push はこの 1 回だけ)
 
 1. `bash <dotfiles>/scripts/claude-init.sh --dir <repo-dir> --template <claude テンプレート>` で
@@ -93,15 +106,8 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
    - `.claude/stop-gate.conf`: 数秒で終わる lint / test があれば、そのコマンドを 1 行で置く。
      無ければ置かない
    - `.claude/backlog.conf`: 置かない (在庫が問題になってから入れる)
-6. stage するのは step 3 で書いたファイルだけにする。`add -A` は使わない — 既存フォルダの場合、
-   user が先に置いたファイルまで初回 commit に入り、そのまま push される:
-   `git -C <repo-dir> add -- CLAUDE.md .claude/settings.json .gitignore README.md .github/workflows/ci.yml`
-   (step 3.5 で置いた `.claude/*.conf` を末尾に足す)。続けて `git -C <repo-dir> status --short` を打ち、
-   stage されていない行があれば user に見せて初回 commit に入れるかを聞き、入れると言われたものだけ足す
-   (新規 clone ではこの行が出ないので聞かない)。
-
-   `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) → 承認を取ってから
-   `git -C <repo-dir> push origin HEAD`
+6. `git -C <repo-dir> add -A` → `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) →
+   承認を取ってから `git -C <repo-dir> push origin HEAD`
 7. CI の結果を見る: `git -C <repo-dir> rev-parse HEAD` で SHA を取り、
    `gh run list --repo <owner>/<name> --commit <SHA> --limit 1 --json databaseId --jq '.[0].databaseId'`
    で id を取る。出力が空なら run がまだ登録されていないので、少し待って打ち直す
