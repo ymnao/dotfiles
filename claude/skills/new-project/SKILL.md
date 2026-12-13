@@ -91,11 +91,13 @@ push されるのを防ぐ。経緯: #589):
 
 ### 3. 初期ファイル (main への直接 push はこの 1 回だけ)
 
-1. `<dotfiles>/claude/templates/<claude テンプレート>/.claude/settings.json` (権限) を Read し、
-   `<repo-dir>/.claude/settings.json` へ Write tool で置く (sandbox 内の Bash からは書けず、
-   `claude-init.sh` の `cp` が exit 1 で止まる。#604)。その後に
+1. `<repo-dir>/.claude/settings.json` (権限) が無ければ、`<dotfiles>/claude/templates/<claude テンプレート>/.claude/settings.json`
+   を Read し、Write tool でそこへ置く (既存フォルダでは起動ディレクトリの `.claude/settings.json` に sandbox 内の
+   Bash から書けず、`claude-init.sh` の `cp` が exit 1 で止まる。#604)。あれば step 2 で user が選んだものなので
+   触らない。その後に
    `bash <dotfiles>/scripts/claude-init.sh --dir <repo-dir> --template <claude テンプレート>` で
-   CLAUDE.md をコピーし、`.gitignore` に `.claude/settings.local.json` を足す。
+   CLAUDE.md をコピーし、`.gitignore` に `.claude/settings.local.json` を足す (settings の `[SKIP] Exists` と
+   末尾の `[WARN] Skipped files …` は正常。表示される `diff -u` で、置いた中身がテンプレートと一致するかを見る)。
    テンプレートが無い言語なら、近いテンプレートの 2 ファイルに倣って手で書き、`.gitignore` の行も手で足す
 2. CLAUDE.md のコマンド表と `.claude/settings.json` の権限を、step 1 で決めた言語・PM の
    実際のコマンドに合わせて直す。PM が書くファイルの `Edit(...)` を deny に置かない
