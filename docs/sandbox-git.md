@@ -20,10 +20,25 @@ sandbox 内の git は、次の 2 種類のエラーを出しながら**本体�
 (push / fetch は `git ls-remote` の remote SHA と手元の SHA の一致、削除は
 `git branch` の出力)。push に `-u` を付けないのは、`.git/config` の lock 失敗 (上の 1) で
 upstream 設定の書き込みだけが `error: unable to write upstream branch configuration` を出すため。
+Claude Code の sandbox では、#588 以降 push が認証の段階で落ちる (下の節)。
 
 `git ls-remote --heads` には `refs/heads/` を付けた完全な ref を渡す。短い名前は ref の
 末尾一致になり、別ブランチの行を拾う (`git ls-remote --heads origin bump-actions` は
 `refs/heads/chore/bump-actions` を返す。`refs/heads/bump-actions` なら返さない)。
+
+## 認証が要る network 操作は Claude Code の sandbox 内では通らない
+
+#588 で Claude Code の `sandbox.filesystem.denyRead` に `~/Library/Keychains` を入れたため、github.com の
+credential helper (`gh auth git-credential`) は sandbox 内では Keychain を読めない。public repo は認証なしで読めるので通り、
+認証が要る操作だけが落ちる (2026-12-12〜13 実測):
+
+- `git push --dry-run origin main` は exit 128 (`could not read Username`。入れる前は exit 0)
+- private repo への `git ls-remote` も exit 128。上の ls-remote の SHA による成否の確かめ方も、private repo ではできない
+- public repo (この repo) への `git ls-remote origin` は exit 0
+
+push と、private repo の fetch / pull / ls-remote (fetch / pull は同じ helper を使うので通らないと推定) は、user が
+自分の shell で打つ。push を手順に持つ skill は #592 で追従する。`git push *` は `excludedCommands` に
+入れない (入れると pre-push hook ごと sandbox の外で走る (推定)。[ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))。
 
 ## 削除を拒否するパス
 
@@ -65,7 +80,8 @@ untracked として残り、以後の `git checkout` / `git merge` が「上書�
 `git init -b main` は hooks の sample のコピーで `Operation not permitted` になり、
 `--template=<空ディレクトリ>` で hooks を避けても `.git/config` を書けずに止まる
 (2026-09-25 に実測)。新規 repo は `git init` だけ user に依頼する (fish 構文で提示)。
-以降の add / commit / push と `gh repo create --source=<path> --push` は通る。
+以降の add / commit / push と `gh repo create --source=<path> --push` は通る (Claude Code の sandbox では、
+単独の `git push` は #588 以降「認証が要る network 操作」の節のとおり通らない)。
 
 ## 既存ブランチ間の checkout で locked path が `M` で残る
 
@@ -124,6 +140,8 @@ ref を作れずに止まる (2026-10-22 実測)。
   `git config user.email` の値 (GitHub の noreply アドレス) を clone に設定してから
   commit する。私用アドレスのまま push すると GitHub のメール保護 (GH007) で
   拒否される (2026-10-22 実測)
+- Claude Code の sandbox では clone 側の push も通らない (推定。
+  [認証が要る network 操作](#認証が要る-network-操作は-claude-code-の-sandbox-内では通らない))
 - PR 作成は worktree の 3 と同じく `gh pr create -R … --head <branch>` になり、
   verify-ci-before-pr hook に止められる
 - merge しても本体の作業ツリーは変わらない。`~/.claude/` 配下に展開される資産

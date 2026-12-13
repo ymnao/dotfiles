@@ -77,6 +77,7 @@
         "~/.gnupg",
         "~/.aws",
         "~/.config/gcloud",
+        "~/Library/Keychains",
         "~/*/**/.env",
         "~/*/**/.env.local"
       ],

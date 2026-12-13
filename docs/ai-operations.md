@@ -1168,8 +1168,8 @@ cask と `brew install` は未実測。手順を書くときは「その script 
 別途確かめること。動かないものは user が sandbox 外で手動実行する前提にする。
 
 **除外リストを縮める方向は採っていない**。`gh *` は sandbox 内で認証が通らず
-(実測: `gh auth status` が `The token in keyring is invalid`。Keychain の項目の存在確認は通る
-例がある。[night-runner-isolation.md](night-runner-isolation.md) の「資格情報」)、
+(実測: `gh auth status` が `The token in keyring is invalid`。#588 で Keychain を塞いだ後は
+`The token in default is invalid` (2026-12-13)。[night-runner-isolation.md](night-runner-isolation.md) の「資格情報」)、
 TLS 検証も通らない(実測: 上記 OSStatus -26276)ため外せない。外すと `/pr`
 `/dev` `/next` `dependabot-bulk` が全滅する。`brew *` は sandbox 内で formula の取得までは通った(#393)が、
 `brew install` と cask は未実測。`docker *` / `pnpm test:e2e *` はこの repo では未使用だが、
@@ -1278,7 +1278,8 @@ permission mode 強制の対照実験は agent 側でも取れた。
 
 **トークンを含まないファイルに deny を足さない**のは、「今は入っていないが将来
 入るかもしれない」型の予防的追加になるため(CLAUDE.md「コード品質」節)。実際に
-トークンが書かれる形に変わったときに足す。なお deny を足したとしても、
+トークンが書かれる形に変わったときに足す (Keychain は #588 で別に塞いだ。
+[night-runner-isolation.md](night-runner-isolation.md) の「資格情報」)。なお deny を足したとしても、
 `excludedCommands` の 4 コマンドには**どのみち掛からない**(上の節)。
 
 ### 更新チャンネル — `claude-code` ではなく `claude-code@latest` cask を使う
