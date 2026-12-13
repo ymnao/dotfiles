@@ -42,7 +42,7 @@ bash <dotfiles>/claude/skills/codex-review/evals/seed-sandbox.sh
 ```
 
 **`seed-sandbox.sh` は中身が `gh` 呼び出しなので、Claude Code の Bash tool から
-起動すると sandbox 内で走って認証に失敗する**(script 名にはコマンド名が現れない
+起動すると sandbox 内で走って TLS 検証で失敗する**(script 名にはコマンド名が現れない
 ので hook は通すが、上流の excludedCommands にもマッチしない)。この初回
 セットアップは **user が sandbox 外のターミナルで手動実行**すること。
 

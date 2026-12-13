@@ -49,8 +49,8 @@
 # 除外コマンドを **単独行**で実行する場合は引き続き sandbox 外で走る。単独行でも
 # `docker run -v /:/host ...` / `brew install <formula>` (formula の Ruby が動く) /
 # `gh extension` のように **sandbox 外での任意コード実行**になりうるので、
-# 「単独行なら安全」ではない。`gh *` は sandbox 内から macOS Keychain が届かず
-# TLS 検証も通らないため除外リストから外せず、この残余は除去できない。
+# 「単独行なら安全」ではない。`gh *` は sandbox 内で TLS 検証が通らないため
+# 除外リストから外せず、この残余は除去できない。
 #
 
 set -euo pipefail

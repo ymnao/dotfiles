@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Gather current branch's git/local-file info as JSON.
 # Intentionally avoids `gh`: when this script is invoked via `bash`, any nested
-# `gh` becomes a grandchild of Claude Code's Bash tool and cannot resolve its
-# macOS Keychain auth (token-in-keyring lookup fails). Anything that needs
+# `gh` runs inside Claude Code's Bash sandbox, where any call that talks to
+# GitHub fails TLS verification (docs/ai-operations.md §10). Anything that needs
 # GitHub API data (default branch override, existing-PR check) is handled by
 # the caller (SKILL.md) via direct `gh` invocations.
 
