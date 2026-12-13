@@ -15,9 +15,7 @@
 #   Claude Code sandbox の excludedCommands は top-level の Bash コマンドにしか適用されず、
 #   hook 内から gh の HTTP API を直叩きすると TLS 検証エラー (OSStatus -26276) で死ぬ
 #   (2026-05-07 当時の記述。hook の文脈では再測定していない)。回避のため
-#   gh auth token (通信しないので通る) で token 取得 → curl で API 直叩きに統一する。
-#   curl が通る理由は測っていない (docs/ai-operations.md §10 の TLS の段落は、同じ proxy で
-#   git ls-remote が通ることから、塞がっているのは Go (gh) の macOS 証明書検証の側としている)。
+#   gh auth token (sandbox 内でも exit 0。2026-12-13 実測) で token 取得 → curl で API 直叩きに統一する。
 #
 
 set -uo pipefail

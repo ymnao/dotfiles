@@ -1076,8 +1076,7 @@ sandbox 外では macOS 本来の `/var/folders/…/T/` に展開される(2026-
 2.1.321〜2.1.323 では既定の挙動として満たされている(再測定の表)。
 
 **根治の候補として `gh` を sandbox 内で動かす道は、2026-09-07 時点でも塞がって
-いる**。TLS 側を外せなかった (Keychain は、`denyRead` に `~/Library/Keychains` を入れていない
-2026-12-13 の設定では障害ではない。下記「除外リストを縮める方向」) —
+いる**。Keychain は今の設定では障害ではない (下記「除外リストを縮める方向」) が、TLS 側は外せなかった —
 `SSL_CERT_FILE=/etc/ssl/cert.pem` を与えても `tls: failed to verify certificate:
 x509: OSStatus -26276` のまま(2026-08-04 実測)。Go は macOS では Security
 framework を使い、`SSL_CERT_FILE` を見ないため。**この経路を再提案する前に、
@@ -1174,9 +1173,8 @@ cask と `brew install` は未実測。手順を書くときは「その script 
 (2026-12-13、gh 2.107.0。Bash tool から `bash <script>` で起動したスクリプトの中で、値を捨てて
 `gh auth token` が exit 0。`denyRead` に `~/Library/Keychains` を入れていない設定でだけ成り立つ。
 露出を受け入れた経緯は [night-runner-isolation.md](night-runner-isolation.md) の「資格情報」)。
-同じスクリプトの中の `gh auth status` は `The token in keyring is invalid` と並べて
-`Error: Get "https://api.github.com/": tls: failed to verify certificate: x509: OSStatus -26276` を出す。
-invalid の表示は token の検証リクエストが TLS で落ちた結果。`brew *` は sandbox 内で formula の取得までは通った(#393)が、
+同じスクリプトの中の `gh auth status` は `The token in keyring is invalid` と並べて同じ x509 エラーを出す。
+invalid の表示は token の検証リクエストが TLS で落ちた結果 (推定)。`brew *` は sandbox 内で formula の取得までは通った(#393)が、
 `brew install` と cask は未実測。`docker *` / `pnpm test:e2e *` はこの repo では未使用だが、
 `claude/settings.json` は**全プロジェクト共通のユーザ設定**なので、この repo での
 未使用は削除根拠にならない。

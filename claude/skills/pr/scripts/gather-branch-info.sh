@@ -4,9 +4,7 @@ set -euo pipefail
 # Gather current branch's git/local-file info as JSON.
 # Intentionally avoids `gh`: when this script is invoked via `bash`, any nested
 # `gh` runs inside Claude Code's Bash sandbox, where any call that talks to
-# GitHub fails TLS verification (OSStatus -26276; `gh auth status` then
-# misleadingly reports "The token in keyring is invalid". Measured 2026-12-13,
-# see docs/ai-operations.md §10). Anything that needs
+# GitHub fails TLS verification (docs/ai-operations.md §10). Anything that needs
 # GitHub API data (default branch override, existing-PR check) is handled by
 # the caller (SKILL.md) via direct `gh` invocations.
 
