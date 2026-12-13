@@ -96,10 +96,9 @@ README / CLAUDE.md / docs に、作業項目は step 7 の issue に移す
 6. stage するのは step 3 で書いたファイルだけにする。`add -A` は使わない — 既存フォルダの場合、
    user が先に置いたファイルまで初回 commit に入り、そのまま push される:
    `git -C <repo-dir> add -- CLAUDE.md .claude/settings.json .gitignore README.md .github/workflows/ci.yml`
-   (`.claude/stop-gate.conf` を置いたら末尾に足す)
-   - **既存フォルダの場合だけ**、commit の前に `git -C <repo-dir> status --short` を user に見せ、
-     まだ stage されていないファイル (step 3 で書いていないもの) を初回 commit に入れるかを聞く。
-     入れると言われたものだけ `git -C <repo-dir> add -- <path>...` で足す。新規 clone の場合は聞かない
+   (step 3.5 で置いた `.claude/*.conf` を末尾に足す)。続けて `git -C <repo-dir> status --short` を打ち、
+   stage されていない行があれば user に見せて初回 commit に入れるかを聞き、入れると言われたものだけ足す
+   (新規 clone ではこの行が出ないので聞かない)。
 
    `git -C <repo-dir> commit` (メッセージは `chore: 初期設定`) → 承認を取ってから
    `git -C <repo-dir> push origin HEAD`
