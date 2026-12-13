@@ -224,10 +224,9 @@ user の `gh` で行う。
   有効にした対話セッションの Bash で、`security find-generic-password -s gh:github.com` が exit 0 になった
   (2026-11-25、存在の確認だけで値は読んでいない)。日常の `gh` の token と同じ条件なので、#560 で扱う。
   #588 で対話セッションの `denyRead` に `~/Library/Keychains` を入れたが、#593 で戻した。入れると github.com の
-  credential helper (`gh auth git-credential`) が Keychain を読めず、sandbox 内の `git push --dry-run` が exit 128 になる
-  (戻した後は exit 0。2026-12-13)。一方、`excludedCommands` で sandbox の外で動く `gh` は塞げない。公式 docs
-  (code.claude.com/docs/en/sandboxing・devcontainer、2026-12-13 取得) も、手元では本人の資格情報を使う前提で書かれており、
-  強く隔離したいときは container か VM で動かす形を勧めている。夜のランナーは `srt` で隔離しているので、この設定の影響を受けない
+  credential helper (`gh auth git-credential`) が Keychain を読めず sandbox 内の `git push --dry-run` が exit 128 になり
+  (戻すと exit 0。2026-12-13)、`excludedCommands` で sandbox の外で動く `gh` は塞げないため
+  ([ai-operations.md §10](ai-operations.md#sandbox-の-excludedcommands-が一次防御を丸ごと外す経路))
 - 夜のランナーは、日常の `gh` 認証 (Keychain の `gh:github.com`) と `~/.ssh` を使わない。朝の `night-publish` は
   user の `gh` で push する (`credential.helper=!gh auth git-credential`)
 - 以前は書き込みのできる fine-grained PAT (`night-run.gh-token`) を夜通し持っており、PAT では merge を権限で
