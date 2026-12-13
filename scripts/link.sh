@@ -92,6 +92,10 @@ if [[ -f "$DOTFILES_DIR/git/ignore" ]]; then
     link_file "$DOTFILES_DIR/git/ignore" "$HOME/.config/git/ignore"
 fi
 
+if [[ -d "$DOTFILES_DIR/git/hooks" ]]; then
+    link_file "$DOTFILES_DIR/git/hooks" "$HOME/.config/git/hooks"
+fi
+
 # Link GitHub CLI configuration
 if [[ -f "$DOTFILES_DIR/gh/config.yml" ]]; then
     mkdir -p "$HOME/.config/gh"

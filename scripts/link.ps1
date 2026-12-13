@@ -234,6 +234,10 @@ $gitIgnoreSource = Join-Path $DOTFILES_DIR "git\ignore"
 $gitIgnoreDest = Join-Path $gitDir "ignore"
 New-FileLink -Source $gitIgnoreSource -Destination $gitIgnoreDest
 
+$gitHooksSource = Join-Path $DOTFILES_DIR "git\hooks"
+$gitHooksDest = Join-Path $gitDir "hooks"
+New-DirectoryLink -Source $gitHooksSource -Destination $gitHooksDest
+
 # gh/config.yml は Windows 版では意図的にスキップ (パス体系が %AppData%\GitHub CLI\ で
 # 異なり単純移植不可。必要になったら別 PR で対応する)
 

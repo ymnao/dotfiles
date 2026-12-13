@@ -129,6 +129,7 @@ test: lint-locale-pin ## Verify shell scripts (shellcheck), JSON files (jq), and
 	@bash tests/link/run-link-tests.sh
 	@bash tests/codex-review-skip/run-codex-skip-tests.sh
 	@bash tests/branch-name-validator/run-branch-name-validator-tests.sh
+	@bash tests/same-subject-hook/run-same-subject-hook-tests.sh
 	@bash tests/locale-matrix/run-locale-matrix-tests.sh
 	@bash tests/lint-locale-pin/run-lint-locale-pin-tests.sh
 	@bash tests/lint-hook-stdout/run-lint-hook-stdout-tests.sh
