@@ -32,13 +32,8 @@
   "sandbox": {
     "filesystem": {
       "allowWrite": [
-        "~/.config",
         "~/.claude",
-        "~/.npmrc",
-        "/opt/homebrew",
-        "/usr/local",
-        "~/Library/Caches/Homebrew",
-        "~/Library/Logs/Homebrew"
+        "~/.npmrc"
       ]
     }
   }
