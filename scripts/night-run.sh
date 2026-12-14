@@ -215,6 +215,14 @@ cat > "$run/git/config" <<EOF
 [credential]
 	helper =
 EOF
+# 同じ題の commit を止める hook (#586) を中の commit にも通す (#598)。チェックアウトの git/hooks/ を絶対パスで指し、
+# srt の allowRead で開ける。Why not ~/.config/git/hooks: ~ の下の symlink は denyRead に当たる。
+# Why not clone の git/hooks/: dotfiles 以外の repo に無く、agent が書き換えられる。
+# Why not git/config の未配置なら警告して通す分岐: スクリプトはこのランナーと同じチェックアウトにある
+git config --file "$run/git/config" hook.same-subject.event commit-msg \
+  && git config --file "$run/git/config" hook.same-subject.command \
+    "$(printf '%q' "$DOTFILES_DIR/git/hooks/same-subject-commit-msg.sh")" \
+  || die "git の設定に hook を書けない"
 
 # CLAUDE_CONFIG_DIR は実行ごとに作る。~/.claude-night は srt の中から読むだけにし、ある実行が置いた
 # 設定・memory・MCP の定義が次の実行に残らないようにする
