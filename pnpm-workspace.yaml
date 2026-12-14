@@ -1,5 +1,4 @@
-# root だけを workspace にする。これが無いと pnpm -r は既定で配下の package.json をすべて拾い、
-# Dependabot の `pnpm update -r` が claude-night/ を root の lockfile の importer に足す (#582。
-# 2026-12-15 に pnpm 12.29.0 の `pnpm update -r --lockfile-only` で、このファイルの有無を対照にして実測)
+# root だけを workspace にする。無いと Dependabot の `pnpm update -r` が
+# claude-night/ を root の lockfile の importer に足す (#582)
 packages:
   - '.'

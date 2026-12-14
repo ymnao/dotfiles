@@ -35,7 +35,7 @@ skill / hook / テスト / CI は、この目的を安全に達成するため�
 - `git/hooks/` → `~/.config/git/hooks` にシンボリックリンク（`git/config` の `[hook "..."]` から呼ぶ全 repo 共通の git hook。`core.hooksPath` は使わない）
 - `starship/starship.toml` → `~/.config/starship.toml` にシンボリックリンク（Starship プロンプト設定、fish から init される）
 - `pnpm/config.yaml` → `~/.config/pnpm/config.yaml` と、macOS では `~/Library/Preferences/pnpm/config.yaml` にもシンボリックリンク（公開直後の版を入れない等の供給網の設定。`npm/npmrc` は pnpm に効かないため別に置く。pnpm は `XDG_CONFIG_HOME` の有無で読む場所が切り替わり、fish だけがそれを export するので両方に張る）
-- `pnpm-workspace.yaml` は **symlink しない**（この repo の root だけを pnpm の workspace にする。無いと Dependabot の `pnpm update -r` が `claude-night/` を root の lockfile に足す。#582）
+- `pnpm-workspace.yaml` は **symlink しない**（この repo の root だけを pnpm の workspace にする宣言。理由はファイル内のコメント）
 - `uv/uv.toml` → `~/.config/uv/uv.toml` にシンボリックリンク（同じく供給網の設定）
 - `.claude/stop-gate.conf` はリポジトリごとの Stop hook 検証ゲート設定（`claude/hooks/stop-verify-gate.sh` が参照するオプトインファイル）
 - `.claude/backlog.conf` はリポジトリごとの backlog 観測設定（`/dev` と `/next` が参照するオプトインファイル。`BACKLOG_CAP` は起票ゲートの煙探知機）
