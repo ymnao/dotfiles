@@ -30,8 +30,7 @@
   },
   "network": {
     "allowedDomains": [
-      "{RELAY}",
-      "github.com"
+      "{RELAY}"
     ],
     "deniedDomains": []
   }
