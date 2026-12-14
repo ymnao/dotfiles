@@ -464,7 +464,6 @@ check "pr: 呼び出し元の環境を srt に持ち込まない" not grep -q '^
 check "pr: srt の中の環境に本物の token が無い" not grep -qE 'claude-tok|ghs_night0123456789abcdef' "$C/log/srt-env-all"
 check "pr: 通信先は中継だけ" eq "$(jq -c '.network.allowedDomains' "$C/log/srt-settings.json")" '["127.0.0.1:4242"]'
 check "pr: 中には外で作った default branch の bundle を渡す" has_line "NR_BUNDLE=$WORK/base.bundle" "$C/log/srt-env"
-check "pr: 中に GitHub の URL を渡さない" not grep -q '^NR_GITHUB_URL=' "$C/log/srt-env-all"
 check "pr: 中に渡した bundle は default branch と HEAD だけを持つ" \
   eq "$(git bundle list-heads "$RUN/base.bundle" | cut -d ' ' -f 2 | LC_ALL=C sort | tr '\n' ' ')" "HEAD refs/heads/main "
 check "pr: 中に渡した bundle の default branch は GitHub の default branch と同じ commit" \

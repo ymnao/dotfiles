@@ -266,9 +266,13 @@ prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する
 relay_pid=""
 copy_failed=0
 scrubbed=0
+duration_sec=0
+started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+start_epoch="$(date +%s)"
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
+  duration_sec=$(( $(date +%s) - start_epoch ))
   if mv "$work" "$final"; then
     run="$final"
   else
@@ -318,9 +322,6 @@ status=0
 outcome="unknown"
 rc=""
 subtype="none"
-duration_sec=0
-started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-start_epoch="$(date +%s)"
 
 # add_failure <理由>: 止めた理由のコメントを書いて pending に登録する
 add_failure() {
@@ -360,33 +361,28 @@ GH_TOKEN="$gh_token" pgit -c credential.helper= -c 'credential.helper=!gh auth g
 # unsupported_reason: 扱わない repo なら理由を stdout に出す。tree を読めなければ 1。
 # submodule と LFS の中身は bundle に入らず、中から GitHub にも届かないので、作業の途中で取得に失敗する
 unsupported_reason() {
-  local tree="$run/scan/base-tree" rec meta path
+  local tree="$run/scan/base-tree" rc=0
+  # Why not ls-tree | grep -q: grep が先に終わると ls-tree が SIGPIPE で落ち、pipefail で「無い」側になる。
+  # Why not ループで 1 行ずつ: 10 万件の tree で 3.6 秒かかる (grep は 0.04 秒。2026-12-15 実測、bash 3.2)
   pgit ls-tree -r -z refs/remotes/origin/base > "$tree" || return 1
-  while IFS= read -r -d '' rec; do
-    meta="${rec%%$'\t'*}"
-    path="${rec#*$'\t'}"
-    # 理由は issue のコメントに入るので、repo の中から来るパスは載せない
-    if [[ "${meta%% *}" == 160000 || "$path" == .gitmodules ]]; then
-      printf 'submodule を使う repo は扱わない'
-      return 0
-    fi
-    case "$path" in
-      .gitattributes | */.gitattributes)
-        # Why not cat-file | grep -q: grep が先に終わると cat-file が SIGPIPE で落ち、pipefail で「無い」側になる
-        pgit cat-file blob "${meta##* }" > "$run/scan/gitattributes" || return 1
-        if LC_ALL=C grep -q 'filter=lfs' "$run/scan/gitattributes"; then
-          printf 'Git LFS を使う repo は扱わない'
-          return 0
-        fi
-        ;;
-    esac
-  done < "$tree"
-  return 0
+  LC_ALL=C grep -qzE -e '^160000 ' -e $'\t\\.gitmodules$' "$tree" || rc=$?
+  case "$rc" in
+    0) printf 'submodule を使う repo は扱わない'; return 0 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+  rc=0
+  # :(glob)**/ は直下の .gitattributes にも当たる (git 2.56.1 で実測)
+  pgit grep -qF 'filter=lfs' refs/remotes/origin/base -- ':(glob)**/.gitattributes' || rc=$?
+  case "$rc" in
+    0) printf 'Git LFS を使う repo は扱わない' ;;
+    1) ;;
+    *) return 1 ;;
+  esac
 }
 
 # 毎回同じ理由で落ちる repo の内容の問題は、exit 1 (night-batch.sh がその夜を打ち切る) にせず、止めた理由を登録して
 # exit 2 にする
-pre_reason=""
 if ! pgit fsck --no-dangling --no-progress > "$run/scan/fsck.log" 2>&1; then
   pre_reason="default branch に git fsck で弾かれる object がある"
 else
@@ -394,7 +390,6 @@ else
 fi
 if [[ -n "$pre_reason" ]]; then
   finalize
-  duration_sec=$(( $(date +%s) - start_epoch ))
   add_failure "${pre_reason}。何もしていない"
   finish '{"rate_limits": ""}'
 fi
@@ -470,7 +465,6 @@ set +m
 timed_out=0
 [[ ! -e "$run/timed-out" ]] || timed_out=1
 finalize
-duration_sec=$(( $(date +%s) - start_epoch ))
 
 # 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
 # 最後の result に、rate_limit_event の種類ごとの最後の使用率を .rate_limits として足した 1 行にする
