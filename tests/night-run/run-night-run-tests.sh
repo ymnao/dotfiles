@@ -124,6 +124,7 @@ for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BA
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
 if [ -e "${INTEGRITY_HOME:-}" ]; then echo present; else echo absent; fi > "$STUB_LOG/integrity-home"
+ls -A "$(dirname "$NR_BUNDLE")" > "$STUB_LOG/srt-run-ls"
 for name in settings.json CLAUDE.md hooks skills rules agents; do
   printf '%s=%s\n' "$name" "$(readlink "$CLAUDE_CONFIG_DIR/$name")"
 done > "$STUB_LOG/srt-links"
@@ -228,6 +229,13 @@ case "${STUB_CLAUDE:-pr}" in
     # 不正な UTF-8 のバイトの直後の token。長い commit メッセージで、objects.bin の先頭に NUL が来ないようにする
     printf 'x\343claude-tok\n' > change.txt
     git add change.txt >&2 && git commit -q -m "$(head -c 80000 /dev/zero | tr '\0' a)" >&2
+    material
+    ;;
+  pr-tamper-base)
+    # 中の commit まで含めた default branch に差し替えると、base..candidate から中の commit が外れる
+    commit "hello"
+    git bundle create --quiet "$TMPDIR/base.bundle" HEAD "refs/heads/$NR_DEFAULT_BRANCH" >&2
+    cp "$TMPDIR/base.bundle" "$NR_BUNDLE"
     material
     ;;
   pr-gitfile) printf 'gitdir: %s/.git\n' "$STUB_PRIVATE" > "$NR_OUT/head.bundle"; material ;;
@@ -468,6 +476,7 @@ check "pr: 中に渡した bundle は default branch と HEAD だけを持つ" \
   eq "$(git bundle list-heads "$RUN/base.bundle" | cut -d ' ' -f 2 | LC_ALL=C sort | tr '\n' ' ')" "HEAD refs/heads/main "
 check "pr: 中に渡した bundle の default branch は GitHub の default branch と同じ commit" \
   eq "$(git bundle list-heads "$RUN/base.bundle" refs/heads/main | cut -d ' ' -f 1)" "$(git -C "$REMOTE" rev-parse main)"
+check "pr: srt の実行中は default branch を取った bare repo を置かない" not grep -qxE 'pre|publish\.git' "$C/log/srt-run-ls"
 check "pr: publish.git に bundle のために立てた refs/heads/main を残さない" \
   not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/main
 check "pr: issue は書き込み権限のある人のコメントだけを渡す" \
@@ -640,6 +649,11 @@ check "pr-gitmodules-symlink: 中が返した symlink の .gitmodules は fsck �
 check "pr-gitmodules-symlink: 何も公開しない" published_nothing
 check "pr-gitmodules-symlink: 候補として取り込まない" not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/candidate
 check "pr-gitmodules-symlink: 理由をコメントする" contains "git fsck で弾かれる" "$PEND/comment.md"
+
+run_case pr-tamper-base STUB_CLAUDE=pr-tamper-base
+check "pr-tamper-base: 中が差し替えた base.bundle は開始時の SHA と合わず exit 2" eq "$RC" 2
+check "pr-tamper-base: 何も公開しない" published_nothing
+check "pr-tamper-base: 理由をコメントする" contains "取り込み直せなかった" "$PEND/comment.md"
 
 # --- 7. default branch の内容 ---
 for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|Git LFS を使う" "badfsck|git fsck で弾かれる"; do

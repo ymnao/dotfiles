@@ -15,14 +15,15 @@
 # - GitHub には書き込まない (書き込める資格情報を持たない)。push・PR の作成・issue へのコメントとラベルは、
 #   朝に user が scripts/night-publish.sh で pending から行う (#567)
 # - srt の中には秘密を渡さない。claude には偽の token だけを渡し、中継 (scripts/lib/night-run-relay.mjs) が
-#   ヘッダーだけを本物に差し替える。GitHub の token も渡さず、中からは GitHub に届かない
+#   ヘッダーだけを本物に差し替える。GitHub の token も渡さず、srt の通信先にも GitHub を入れない
 #   (理由は docs/night-runner-isolation.md の「資格情報」)
 # - srt の外では clone の中で git を打たない。GitHub からの取得も中の bundle の取り込みも、ここで作った bare repo で行う
 # - submodule と LFS を使う repo は扱わない (中から取りに行けない)。srt を起動せずに止めた理由を登録する
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
 #   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
-#   publish.git / base.bundle (中に渡した default branch) / scan/ (検査と照合したもの) / pr-body.md / secretlint.log /
+#   publish.git (srt の後で作る) / base.bundle (中に渡した default branch) / pre/ (srt の前に止めた回だけ。default branch の検査) /
+#   scan/ (照合したもの) / pr-body.md / secretlint.log /
 #   failure-comment.md か dev-comment.md が残る。
 #   PR の候補は、朝に night-publish.sh が publish.git・scan/title.txt・pr-body.md を読んで公開する。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 #   (消せないものが残ったら、最後に実行ディレクトリを chmod 000 にする)
@@ -351,20 +352,27 @@ finish() {
 # 作業の元は外で取り、中には bundle だけを渡す (中に GitHub の token を渡さない)。App の token は gh の credential
 # helper から git に渡し、argv・URL・設定ファイルに書かない。
 # Why not GH_TOKEN を前置きしない形: helper は user の keyring の token を返す (2026-12-15 実測、gh 2.107.0)。
-# Why not --all や tag も入れる: refs/pull/* や tag は中で使わず、照合の base と同じものだけを渡す
-mkdir "$run/publish.git" "$run/scan"
-pgit init --quiet --bare . || die "publish.git を作れない"
-GH_TOKEN="$gh_token" pgit -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+# Why not --all や tag も入れる: refs/pull/* は中で使わない。tag は dotfiles の /dev では使わず、照合の base と同じものだけを渡す
+# Why not 取った bare repo を srt の後の照合と朝の push にそのまま使う: 実行中は中から読める $run の下にあり、
+# 書けないことは Seatbelt の規則だけに頼ることになる。検査の後に消し、srt の後で作り直して SHA を照合する
+pre="$run/pre"
+pre_git() {
+  nc_pgit "$pre/base.git" "$@"
+}
+mkdir -p "$pre/base.git" || die "default branch を取る bare repo を作れない"
+pre_git init --quiet --bare . || die "default branch を取る bare repo を作れない"
+GH_TOKEN="$gh_token" pre_git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
   fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
   || die "default branch を取得できない: $default_branch"
+base_sha="$(pre_git rev-parse --verify -q 'refs/remotes/origin/base^{commit}')" || die "default branch を読めない"
 
 # unsupported_reason: 扱わない repo なら理由を stdout に出す。tree を読めなければ 1。
 # submodule と LFS の中身は bundle に入らず、中から GitHub にも届かないので、作業の途中で取得に失敗する
 unsupported_reason() {
-  local tree="$run/scan/base-tree" rc=0
+  local tree="$pre/base-tree" rc=0
   # Why not ls-tree | grep -q: grep が先に終わると ls-tree が SIGPIPE で落ち、pipefail で「無い」側になる。
   # Why not ループで 1 行ずつ: 10 万件の tree で 3.6 秒かかる (grep は 0.04 秒。2026-12-15 実測、bash 3.2)
-  pgit ls-tree -r -z refs/remotes/origin/base > "$tree" || return 1
+  pre_git ls-tree -r -z refs/remotes/origin/base > "$tree" || return 1
   LC_ALL=C grep -qzE -e '^160000 ' -e $'\t\\.gitmodules$' "$tree" || rc=$?
   case "$rc" in
     0) printf 'submodule を使う repo は扱わない'; return 0 ;;
@@ -373,7 +381,7 @@ unsupported_reason() {
   esac
   rc=0
   # :(glob)**/ は直下の .gitattributes にも当たる (git 2.56.1 で実測)
-  pgit grep -qF 'filter=lfs' refs/remotes/origin/base -- ':(glob)**/.gitattributes' || rc=$?
+  pre_git grep -qF 'filter=lfs' refs/remotes/origin/base -- ':(glob)**/.gitattributes' || rc=$?
   case "$rc" in
     0) printf 'Git LFS を使う repo は扱わない' ;;
     1) ;;
@@ -383,7 +391,7 @@ unsupported_reason() {
 
 # 毎回同じ理由で落ちる repo の内容の問題は、exit 1 (night-batch.sh がその夜を打ち切る) にせず、止めた理由を登録して
 # exit 2 にする
-if ! pgit fsck --no-dangling --no-progress > "$run/scan/fsck.log" 2>&1; then
+if ! pre_git fsck --no-dangling --no-progress > "$pre/fsck.log" 2>&1; then
   pre_reason="default branch に git fsck で弾かれる object がある"
 else
   pre_reason="$(unsupported_reason)" || die "default branch の tree を読めない"
@@ -394,11 +402,11 @@ if [[ -n "$pre_reason" ]]; then
   finish '{"rate_limits": ""}'
 fi
 # HEAD を含まない bundle から clone すると checkout されない (remote HEAD refers to nonexistent ref。git 2.56.1 で実測)。
-# 一時的に立てた refs/heads/<default> は、後で取り込む refs/heads/candidate と名前がぶつからないよう消す
-{ pgit update-ref "refs/heads/$default_branch" refs/remotes/origin/base \
-  && pgit symbolic-ref HEAD "refs/heads/$default_branch" \
-  && pgit bundle create --quiet "$run/base.bundle" HEAD "refs/heads/$default_branch" \
-  && pgit update-ref -d "refs/heads/$default_branch"; } || die "default branch を bundle にできない"
+{ pre_git update-ref "refs/heads/$default_branch" "$base_sha" \
+  && pre_git symbolic-ref HEAD "refs/heads/$default_branch" \
+  && pre_git bundle create --quiet "$run/base.bundle" HEAD "refs/heads/$default_branch"; } \
+  || die "default branch を bundle にできない"
+rm -rf "$pre" || die "default branch を取った bare repo を消せない"
 
 # token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
 # Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
@@ -508,6 +516,15 @@ contains_secret() {
 prepare_error=""
 prepare_pr() {
   local title body="$run/pr-body.md" scan="$run/scan"
+  mkdir -p "$scan" "$run/publish.git"
+  # base.bundle は中から読めた場所にあるので、取り込んだ後で開始時に控えた SHA と照合する
+  if ! { pgit init --quiet --bare . \
+    && pgit bundle verify --quiet "$run/base.bundle" \
+    && pgit fetch --quiet --no-tags "$run/base.bundle" "refs/heads/$default_branch:refs/remotes/origin/base" \
+    && [[ "$(pgit rev-parse --verify -q 'refs/remotes/origin/base^{commit}')" == "$base_sha" ]]; } 2> "$scan/base.log"; then
+    prepare_error="開始時の default branch を取り込み直せなかった"
+    return 1
+  fi
   # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
   # 手元の別の repo の履歴を取り込む。取り込む前に bundle であることを、push の前に default branch と履歴が
   # つながることを確かめる。

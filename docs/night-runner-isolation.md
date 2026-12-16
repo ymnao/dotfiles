@@ -48,11 +48,15 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 - clone の元は、外が GitHub から取った default branch にする。手元のチェックアウトからは作らない。手元のパスからの
   clone は objects を hardlink で本体と共有し、`--shared` と `--reference` は本体の objects を参照する
   (<https://git-scm.com/docs/git-clone>)
-- 外は `srt` を起動する前に、App の token で default branch だけを `--no-tags` で `publish.git` に取る。`git fsck` を通し、
-  `HEAD` と `refs/heads/<default>` だけの bundle (`base.bundle`。実行ディレクトリの直下にあり、中から読めるが書けない) にする。
+- 外は `srt` を起動する前に、App の token で default branch だけを `--no-tags` で一時の bare repo (`pre/`) に取る。`git fsck` を通し、
+  `HEAD` と `refs/heads/<default>` だけの bundle (`base.bundle`。実行ディレクトリの直下にあり、中から読める) にする。
   `HEAD` を入れないと、bundle からの clone は checkout されない (git 2.56.1 で実測)。中に GitHub の token を渡さずに
-  private な repo を扱うためで、中から GitHub には届かない (「通信先」)。`publish.git` は後で中の bundle を取り込む先を兼ね、
-  照合の base にはこのとき取ったものを使う (中で使った base と照合の base をそろえる。GitHub から取り直さない)
+  private な repo を扱うためで、`srt` の通信先にも GitHub を入れない (「通信先」。中から実際に届かないことは
+  「実機の確認手順」の 5 で確かめる。まだ通していない)
+- 照合の base にはこのとき取ったものを使う (中で使った base と照合の base をそろえる。GitHub から取り直さない)。
+  `pre/` は `srt` を起動する前に消し、取った commit の SHA だけをランナーのシェル変数に控える。`srt` の後で `publish.git` を
+  新しく作って `base.bundle` を取り込み、SHA が控えと一致しなければ何も公開しない。実行ディレクトリの直下は実行中
+  中から読め、書けないことは Seatbelt の規則だけが守る (「実機の確認手順」の 9) ので、朝に push する repo をそこに置かない
 - submodule と Git LFS を使う repo は扱わない。中身が bundle に入らず、中から取りに行けないため。default branch の
   直下の `.gitmodules`、gitlink (mode 160000)、どの階層でも `filter=lfs` を含む `.gitattributes` のどれかがあるか、
   `git fsck` で弾かれる object があれば、`srt` を起動せずに止めた理由を登録して exit 2 にする。
@@ -366,9 +370,11 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき
    中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)。試運転では、中の claude が
    結果の置き場 (`work/<id>/out/`) に Write できること (`claude-night/settings.json` の `Edit` の許可)
+9. `srt` の中で、実行ディレクトリの直下の書けないファイル (`srt-settings.json`) へ `clone/` から `ln` した hard link に
+   追記できないこと (`base.bundle` が中から書き換えられないことの前提。書き換えられても SHA の照合で止まる)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
-ランナーの実際の `allowRead` での 1〜8 はまだ通していない。
+ランナーの実際の `allowRead` での 1〜9 はまだ通していない。
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
@@ -397,9 +403,9 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 
 ## 見直す条件
 
-- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 と 5・7・8 を打ち直す (8 は `NO_PROXY` と Seatbelt の localhost の
+- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 と 5・7・8・9 を打ち直す (8 は `NO_PROXY` と Seatbelt の localhost の
   規則に乗っている)
-- macOS を上げたとき: 同じく 1〜8 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
+- macOS を上げたとき: 同じく 1〜9 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
 - clone と依存の取得が夜の処理を圧迫したとき: worktree と `denyWrite` の形を再評価する
 - 夜に GitHub へ書き込む必要が出たとき (朝の `night-publish` が手間になったときなど): 書き込める ID を夜に持たせる前に、
   「夜は GitHub に書き込まない」の表 (盗まれたらできること) を作り直し、merge を ruleset で止める形と合わせて決める
