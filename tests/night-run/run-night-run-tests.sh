@@ -63,6 +63,21 @@ case "$*" in
 esac
 EOF
 
+# git のスタブ: gh の credential helper を指定した呼び出しだけ、引数と GH_TOKEN を控えて本物の git に渡す。
+# GitHub の代わりの file:// は helper を呼ばないので、認証の経路は渡し方で見る
+REAL_GIT="$(command -v git)"
+cat > "$STUB/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = 'credential.helper=!gh auth git-credential' ] && [ -n "\${STUB_LOG:-}" ]; then
+    printf 'GH_TOKEN=%s\n' "\${GH_TOKEN:-}" > "\$STUB_LOG/git-auth-env"
+    printf '%s\n' "\$@" > "\$STUB_LOG/git-auth-args"
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$STUB/git"
+
 # token の発行のスタブ: 引数と stdin (秘密鍵) を控え、token と App の bot を出す
 GH_TOK=ghs_night0123456789abcdef
 cat > "$STUB/issue-token" <<'EOF'
@@ -241,6 +256,11 @@ case "${STUB_CLAUDE:-pr}" in
     commit "hello"
     material
     ;;
+  pr-truncate-base)
+    commit "hello"
+    : > "$NR_BUNDLE"
+    material
+    ;;
   pr-preplant)
     # 実行ディレクトリの直下に、外が srt の後で作る publish.git を先に置く (srt の中では書けない場所。ここは srt の代わりのスタブ)
     commit "hello"
@@ -331,6 +351,10 @@ with_lfs() {
   mkdir -p sub/deep && printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > sub/deep/.gitattributes
   seed_commit lfs
 }
+with_lfs_root() {
+  printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > .gitattributes
+  seed_commit lfsroot
+}
 # 対照: LFS を使わない .gitattributes は扱う
 with_attrs() {
   mkdir -p sub && printf '*.txt text\n' > sub/.gitattributes
@@ -345,6 +369,7 @@ with_bad_commit() {
 make_remote submodule with_gitmodules
 make_remote gitlink with_gitlink
 make_remote lfs with_lfs
+make_remote lfsroot with_lfs_root
 make_remote attrs with_attrs
 make_remote badfsck with_bad_commit
 PRIVATE="$WORKDIR/private"
@@ -480,6 +505,9 @@ done
 check "pr: 呼び出し元の環境を srt に持ち込まない" not grep -q '^CALLER_SECRET=' "$C/log/srt-env-all"
 check "pr: srt の中の環境に本物の token が無い" not grep -qE 'claude-tok|ghs_night0123456789abcdef' "$C/log/srt-env-all"
 check "pr: 通信先は中継だけ" eq "$(jq -c '.network.allowedDomains' "$C/log/srt-settings.json")" '["127.0.0.1:4242"]'
+check "pr: default branch の取得は App の token を GH_TOKEN で helper に渡す" has_line "GH_TOKEN=$GH_TOK" "$C/log/git-auth-env"
+check "pr: default branch の取得は手元の credential helper を外す" has_line "credential.helper=" "$C/log/git-auth-args"
+check "pr: default branch の取得の引数に token を書かない" not grep -qF "$GH_TOK" "$C/log/git-auth-args"
 check "pr: 中には外で作った default branch の bundle を渡す" has_line "NR_BUNDLE=$WORK/base.bundle" "$C/log/srt-env"
 check "pr: 中に渡した bundle は default branch と HEAD だけを持つ" \
   eq "$(git bundle list-heads "$RUN/base.bundle" | cut -d ' ' -f 2 | LC_ALL=C sort | tr '\n' ' ')" "HEAD refs/heads/main "
@@ -665,6 +693,11 @@ check "pr-preplant: 先に置かれた publish.git は使わず exit 2" eq "$RC"
 check "pr-preplant: 何も公開しない" published_nothing
 check "pr-preplant: 理由をコメントする" contains "新しく作れなかった" "$PEND/comment.md"
 
+run_case pr-truncate-base STUB_CLAUDE=pr-truncate-base
+check "pr-truncate-base: 読めなくなった base.bundle は exit 2" eq "$RC" 2
+check "pr-truncate-base: 何も公開しない" published_nothing
+check "pr-truncate-base: 理由をコメントする" contains "取り込み直せなかった" "$PEND/comment.md"
+
 run_case pr-tamper-base STUB_CLAUDE=pr-tamper-base
 check "pr-tamper-base: 中が差し替えた base.bundle は開始時の SHA と合わず exit 2" eq "$RC" 2
 check "pr-tamper-base: 何も公開しない" published_nothing
@@ -672,7 +705,8 @@ check "pr-tamper-base: 理由をコメントする" contains "実行中に書き
 check "pr-tamper-base: 期待した SHA を残す" contains "expected $(git -C "$REMOTE" rev-parse main)" "$RUN/scan/base.log"
 
 # --- 7. default branch の内容 ---
-for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|Git LFS を使う" "badfsck|git fsck で弾かれる"; do
+for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|Git LFS を使う" "lfsroot|Git LFS を使う" \
+  "badfsck|git fsck で弾かれる"; do
   name="${spec%%|*}"
   CASE_REPO="ymnao/$name" run_case "content-$name"
   check "content-$name: exit 2" eq "$RC" 2
@@ -683,6 +717,13 @@ for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|G
   check "content-$name: 実行ディレクトリを runs/ へ移す" test -n "$RUN"
   check "content-$name: out/ を残さない" absent "$RUN/out"
 done
+# 止めた理由を登録できなければ exit 3 (pending の置き場をファイルで塞ぐ)
+mkdir -p "$WORKDIR/case-content-pending-fail/home/.local/state/night-run"
+: > "$WORKDIR/case-content-pending-fail/home/.local/state/night-run/pending"
+CASE_REPO=ymnao/submodule run_case content-pending-fail
+check "content-pending-fail: 止めた理由を登録できなければ exit 3" eq "$RC" 3
+check "content-pending-fail: srt を起動しない" absent "$C/log/srt-env"
+check "content-pending-fail: 登録できなかったと stderr に出す" contains "pending に登録できなかった" "$C/err"
 CASE_REPO=ymnao/attrs run_case content-attrs
 check "content-attrs: LFS を使わない .gitattributes なら PR の候補を登録する" eq "$RC" 0
 CASE_REPO=ymnao/missing run_case fetch-fail
