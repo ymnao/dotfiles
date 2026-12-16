@@ -26,10 +26,11 @@ trap 'rm -rf "$T"' EXIT
 pass=0
 fail=0
 # 独立した定数として持つ (ケース定義から導出しない)
-EXPECTED_CASES=17
+EXPECTED_CASES=18
 
-mkdir -p "$T/ja" "$T/en" "$T/nolang" "$T/broken" || exit 1
+mkdir -p "$T/ja" "$T/ja-cap" "$T/en" "$T/nolang" "$T/broken" || exit 1
 printf '%s\n' '{"language": "japanese"}' > "$T/ja/settings.json"
+printf '%s\n' '{"language": "Japanese"}' > "$T/ja-cap/settings.json"
 printf '%s\n' '{"language": "english"}' > "$T/en/settings.json"
 printf '%s\n' '{"model": "x"}' > "$T/nolang/settings.json"
 printf '%s\n' '{"language": ' > "$T/broken/settings.json"
@@ -100,6 +101,7 @@ run "英単語 8 語は止める (下限ちょうど)" block "The four agents ar
 run "stop_hook_active が true なら通す" pass "$EN_REPORT" "$T/ja" true
 run "last_assistant_message が無ければ通す" pass "-"
 run "last_assistant_message が空なら通す" pass ""
+run "language が Japanese (大文字始まり) でも止める" block "$EN_REPORT" "$T/ja-cap"
 run "language が english なら通す" pass "$EN_REPORT" "$T/en"
 run "language が無ければ通す" pass "$EN_REPORT" "$T/nolang"
 run "settings が壊れていれば通す" pass "$EN_REPORT" "$T/broken"
