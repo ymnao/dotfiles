@@ -9,7 +9,8 @@ turn と時間の上限は #432 の決定事項が正本で、ここでは扱わ
 **`claude -p` のプロセスを丸ごと sandbox-runtime (`srt`) で囲み、同じ macOS ユーザーで動かす。**
 `~` を丸ごと `denyRead` で塞ぎ、ランナーに要るパスだけを `allowRead` で開ける。**`srt` の中には秘密を
 1 つも渡さない**: Claude の認証は外の中継がヘッダーだけを差し替え、GitHub への書き込みは外のスクリプトが
-公開前の照合を通してから行う (「資格情報」)。作業場所は、issue ごとに GitHub から取る使い捨ての clone にする。
+公開前の照合を通してから行う (「資格情報」)。作業場所は使い捨ての clone にする。issue ごとに外が GitHub から
+default branch を取って bundle にし、中はその bundle から clone する (#575)。
 
 - 公式は、権限の確認を外した無人実行を「container / VM / sandbox runtime」の中で動かすよう
   書いている (<https://code.claude.com/docs/en/sandbox-environments>)。この決定はその 3 つのうちの 1 つ
@@ -44,8 +45,22 @@ Docker は、agent の git 操作とホストの repo を強く分けたいと�
 
 clone にしても、上の手口は clone の中では防げない。外で動かさないために次を守る。
 
-- clone は GitHub から取る。手元のパスからの clone は objects を hardlink で本体と共有し、`--shared` と
-  `--reference` は本体の objects を参照する (<https://git-scm.com/docs/git-clone>)
+- clone の元は、外が GitHub から取った default branch にする。手元のチェックアウトからは作らない。手元のパスからの
+  clone は objects を hardlink で本体と共有し、`--shared` と `--reference` は本体の objects を参照する
+  (<https://git-scm.com/docs/git-clone>)
+- 外は `srt` を起動する前に、App の token で default branch だけを `--no-tags` で一時の bare repo (`pre/base.git`) に取る。`git fsck` を通し、
+  `HEAD` と `refs/heads/<default>` だけの bundle (`base.bundle`。実行ディレクトリの直下にあり、中から読める) にする。
+  `HEAD` を入れないと、bundle からの clone は checkout されない (git 2.56.1 で実測)。中に GitHub の token を渡さずに
+  private な repo を扱うためで、`srt` の通信先にも GitHub を入れない (「通信先」。中から実際に届かないことは
+  「実機の確認手順」の 5 で確かめる。まだ通していない)
+- 照合の base にはこのとき取ったものを使う (中で使った base と照合の base をそろえる。GitHub から取り直さない)。
+  `pre/` は `srt` を起動する前に消し、取った commit の SHA だけをランナーのシェル変数に控える。`srt` の後で `publish.git` を
+  新しく作って (既にあれば止める) `base.bundle` を取り込み、SHA が控えと一致しなければ、書き換えられたとして何も公開しない。実行ディレクトリの直下は実行中
+  中から読め、書けないことは Seatbelt の規則だけが守る (「実機の確認手順」の 9) ので、朝に push する repo をそこに置かない
+- submodule と Git LFS を使う repo は扱わない。中身が bundle に入らず、中から取りに行けないため。default branch の
+  直下の `.gitmodules`、gitlink (mode 160000)、どの階層でも `filter=lfs` を含む `.gitattributes` のどれかがあるか、
+  `git fsck` で弾かれる object があれば、`srt` を起動せずに止めた理由を登録して exit 2 にする。
+  毎晩同じ理由で落ちるので、`night-batch` がその夜を打ち切る exit 1 にはしない。取得そのものの失敗は exit 1 のまま
 - `srt` の外では、clone の中で git を打たない。中は作った commit を `git bundle` にして結果の置き場 (`out/`) に書き、
   外はそれを自分で作った bare repo (`publish.git`、global と system の git 設定を読まない) に取り込んでから push する。
   `gh` も clone の外から `--repo` を付けて呼ぶ (`--repo` が無いと、`gh` は手元の git remote から repo を決める)
@@ -151,7 +166,7 @@ commit・PR 本文・コメントに書きうる。dotfiles は public なので
 | 用途 | 中に渡すもの | 外の置き場と使い方 |
 |---|---|---|
 | claude の認証 | 実行ごとの偽の token (`CLAUDE_CODE_OAUTH_TOKEN`) と、中継の URL (`ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`) | `claude setup-token` で発行した token。login keychain の service `night-run.claude-oauth-token`。中継 (`scripts/lib/night-run-relay.mjs`) が stdin で受け取る |
-| GitHub | 何も渡さない (public な repo の clone は認証が要らない) | 読み取り専用の GitHub App (#567)。秘密鍵を base64 にした 1 行を login keychain の service `night-run.github-app-key` に、Client ID を `~/.config/night-run/github-app-client-id` に置く。`scripts/lib/night-run-gh-token.mjs` が repo ごとに installation token (Contents・Pull requests・Issues の read、寿命 1 時間) を発行し、外の `gh` に 1 コマンドずつ前置きで渡す |
+| GitHub | 何も渡さない。外が取った default branch の bundle だけを渡す (#575) | 読み取り専用の GitHub App (#567)。秘密鍵を base64 にした 1 行を login keychain の service `night-run.github-app-key` に、Client ID を `~/.config/night-run/github-app-client-id` に置く。`scripts/lib/night-run-gh-token.mjs` が repo ごとに installation token (Contents・Pull requests・Issues の read、寿命 1 時間) を発行し、外の `gh` に 1 コマンドずつ前置きで渡す。default branch の取得では、git に `credential.helper=!gh auth git-credential` を指定し、token を `GH_TOKEN` で前置きする (argv・URL・設定ファイルに書かない。前置きが無いと helper は user の keyring の token を返す。2026-12-15 実測、gh 2.107.0)。対象にする repo には、private かどうかを問わず App をインストールしておく (発行は repo ごとで、入っていない repo では失敗する) |
 
 ### 夜は GitHub に書き込まない
 
@@ -198,7 +213,9 @@ user の `gh` で行う。
   本文の差し替えを止める項目が無い (`sandbox-config.d.ts`)
 - bundle は、取り込む前に bundle であること (`git bundle verify`) を、push の前に default branch と履歴がつながること
   (`git merge-base`) を確かめる。`git fetch` は bundle でないファイル (`gitdir: <path>` の 1 行) も repo として読み、
-  手元の別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)
+  手元の別の repo の履歴を取り込むため (2026-11-29 のレビューで再現)。tag は取り込まない (`--no-tags`)。
+  取り込みには `transfer.fsckObjects` を付ける。`.gitmodules` が symlink の commit は、`git bundle verify` も
+  fsck なしの fetch も通り、fsck を付けた fetch だけが止めた (git 2.56.1 で実測)
 - PR の候補にするのは、claude が終了コード 0 と `subtype: success` で終わった回だけ。上限・異常終了・結果を写せなかった回・
   `srt` の中から書けたものを消しきれなかった回 (実行ディレクトリごと開けなくするので、朝に読めない) は候補にしない
 - 公開するブランチは `night/<issue>-<UTC 時刻>`。AGENTS.md のブランチ名の型の例外で、ランナーが作ったと分かるようにする。
@@ -238,14 +255,18 @@ user の `gh` で行う。
 `srt` の `network.allowedDomains` で allowlist を持つ。`srt` の新しい設定形式は、独自の proxy を
 まだサポートしていない (README)。package firewall などの proxy を入れるなら、設計からやり直す。
 
-- 共通の許可先は、中継 (`127.0.0.1:<port>`。IP の literal なので `srt` の名前解決の検査を通る) と、clone に使う
-  `github.com` だけ。`api.anthropic.com` と `api.github.com` は許さない。これに repo 固有のレジストリ
-  (`registry.npmjs.org` など) を repo ごとに足す
+- 共通の許可先は、中継 (`127.0.0.1:<port>`。IP の literal なので `srt` の名前解決の検査を通る) だけ。
+  `api.anthropic.com` も `github.com` も許さない (clone の元は外が作った bundle。#575)。これに repo 固有の
+  レジストリ (`registry.npmjs.org` など) を repo ごとに足す
 - `srt` は中に `NO_PROXY=localhost,127.0.0.1,...` を渡し、Seatbelt は `srt` の proxy 以外の localhost への接続を
   許さない (0.0.83 の `sandbox-utils.js` と `macos-sandbox-utils.js` を読んで確認)。そのままでは claude が中継へ
   直接つなごうとして届かないので、内側のスクリプトが claude にだけ空の `NO_PROXY` を渡し、proxy を通させる
-- ドメイン単位の許可なので、`github.com` への送信そのものは防げない (README の Security limitations)。
-  中は GitHub の token を持たないので、認証の要る書き込みはできない
+- `github.com` を外したことを、中から外への持ち出しを防ぐ保証とはみなさない。残る経路は次の 3 つ:
+  - 中継を通る Anthropic API。会話の本文として送れる
+  - repo ごとに許可したレジストリ。ドメイン単位の許可なので、そのドメインへの送信そのものは防げない (README の
+    Security limitations)
+  - domain fronting。許可したドメインの CDN を経由して、別の宛先に届く形 (推定。試していない)
+- 中は GitHub の token を持たないので、github.com を許していたときも、認証の要る書き込みはできなかった
 
 ## ファイルシステム
 
@@ -340,8 +361,8 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 4. `srt` の中で、対象外の repo (`~/development/` の別のディレクトリ) の `ls` が `Operation not permitted`
    になり、clone の置き場の `ls` は成功すること (後者は `allowRead` が効いていることの対照)
 5. `srt` の中で、`ls "$(getconf DARWIN_USER_TEMP_DIR)"` と `ls /Volumes` と dotfiles の `ls claude/skills/synced` が
-   `Operation not permitted` になり、`git ls-remote https://github.com/<owner/repo>` は成功し、
-   `curl -sS https://api.github.com` は proxy に拒否されること
+   `Operation not permitted` になり、`git ls-remote https://github.com/<owner/repo>` と
+   `curl -sS https://api.github.com` が proxy に拒否されること
 6. `srt` の中で、`ls ~/.claude/skills/pr/scripts` が成功し、`ls ~/.claude/projects` が `Operation not permitted`
    になること (`/pr` は skill のスクリプトを `~/.claude/skills/...` で呼ぶので、そこだけを開けている)
 7. `srt` の中で `setsid` したプロセス (数秒待ってから `config/` に書く) を残して `srt` を終え、外で実行ディレクトリを
@@ -349,9 +370,13 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき
    中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)。試運転では、中の claude が
    結果の置き場 (`work/<id>/out/`) に Write できること (`claude-night/settings.json` の `Edit` の許可)
+9. `srt` の中で、実行ディレクトリの直下の書けないファイル (`srt-settings.json`) へ `clone/` から `ln` するか、
+   できた hard link へ追記するかのどちらかが `Operation not permitted` になること。対照として、`clone/` の中のファイルへの
+   hard link には追記できること。追記できた場合は、`base.bundle` は SHA の照合で止まるが、`allowRead` にある
+   実行ディレクトリの外 (`{DOTFILES}/claude` など) も同じ手で書けるとみて扱う
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
-ランナーの実際の `allowRead` での 1〜8 はまだ通していない。
+ランナーの実際の `allowRead` での 1〜9 はまだ通していない。
 
 ## #432 に委ねる事項 (子 issue は #558〜#561)
 
@@ -360,9 +385,10 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
   default branch から読む・選定・処理中の印の置き外し。対象 repo は `~/.config/night-run/repos` に `owner/repo` で書く。#432 の
   「1 行 1 パス」から変えたのは、clone を GitHub から取るのでチェックアウトが要らず、conf を作業中のブランチの状態に
   左右させないため) → issue ごとに `scripts/night-run.sh` (`srt` の外で、
-  資格情報の読み出し・issue の取得・中継の起動・後始末・公開前の照合・PR の候補か止めた理由の pending への登録)
+  資格情報の読み出し・issue の取得・default branch の取得と検査と bundle の作成・中継の起動・後始末・公開前の照合・
+  PR の候補か止めた理由の pending への登録)
   → 朝に user が `night-publish` で push・PR の作成・コメントとラベル (#567) → issue ごとに `srt --settings <実行ディレクトリの srt-settings.json> -- bash scripts/lib/night-run-inner.sh`
-  (中で clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
+  (中で bundle からの clone・`claude -p`・`git bundle`)。`srt` の設定は `claude-night/srt-settings.template.json` から実行ごとに作る。
   LaunchAgent の plist と配線は「LaunchAgent (#560)」
 - `srt` の版は `claude-night/package.json` と `pnpm-lock.yaml` で固定する (#559)。`srt` は beta で、設定形式は
   変わりうる (README) ので、上げるときは「見直す条件」に従う
@@ -379,9 +405,9 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 
 ## 見直す条件
 
-- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 と 5・7・8 を打ち直す (8 は `NO_PROXY` と Seatbelt の localhost の
+- `srt` の版を上げたとき: 「実機の確認手順」の 1〜3 と 5・7・8・9 を打ち直す (8 は `NO_PROXY` と Seatbelt の localhost の
   規則に乗っている)
-- macOS を上げたとき: 同じく 1〜8 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
+- macOS を上げたとき: 同じく 1〜9 を打ち直す (`sandbox-exec` は非推奨のまま動いている)
 - clone と依存の取得が夜の処理を圧迫したとき: worktree と `denyWrite` の形を再評価する
 - 夜に GitHub へ書き込む必要が出たとき (朝の `night-publish` が手間になったときなど): 書き込める ID を夜に持たせる前に、
   「夜は GitHub に書き込まない」の表 (盗まれたらできること) を作り直し、merge を ruleset で止める形と合わせて決める

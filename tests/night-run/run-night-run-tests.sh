@@ -7,7 +7,7 @@ set -euo pipefail
 # 検証観点:
 #   1. --print-srt-settings: ~・日常セッションの一時ディレクトリ・同期した skill・/Volumes を denyRead し、allowRead に
 #      ~ と Keychain・.ssh の祖先と dotfiles のチェックアウト全体が無く、allowWrite は実行ディレクトリの中だけ、
-#      通信先は github.com だけ
+#      通信先は無い
 #   2. PR の候補: 中には偽の token と中継の URL だけを渡し、GitHub の token も呼び出し元の環境も渡さない。
 #      issue は App の token で読み、書き込み権限のある人のコメントだけを渡す。bundle を外で取り込んで照合し、
 #      push も PR の作成もせずに pending に登録する。GitHub への書き込みを 1 つも打たない。
@@ -16,7 +16,10 @@ set -euo pipefail
 #   3. 公開前の照合: commit・本文に本物の token か secretlint の当たりがあれば、PR の候補にせず止めた理由を登録する
 #   4. /dev が止めた: 止めた理由を pending に登録する (照合に当たれば理由を載せない)
 #   5. 材料が無い・turn と時間の上限・シグナル: PR の候補にせず止めた理由を登録する
-#   6. 起動前の不備 (token を発行できないなど) なら srt を起動せずに exit 1。走った後に登録できなければ exit 3
+#   6. 起動前の不備 (token を発行できない・default branch を取れないなど) なら srt を起動せずに exit 1。
+#      走った後に登録できなければ exit 3
+#   7. 中には外で取った default branch の bundle だけを渡す。default branch が submodule・LFS を使うか git fsck で
+#      弾かれるなら、srt を起動せずに止めた理由を登録して exit 2。中が返した commit も fsck を通してから取り込む
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -59,6 +62,21 @@ case "$*" in
   *) exit 44 ;;
 esac
 EOF
+
+# git のスタブ: gh の credential helper を指定した呼び出しだけ、引数と GH_TOKEN を控えて本物の git に渡す。
+# GitHub の代わりの file:// は helper を呼ばないので、認証の経路は渡し方で見る
+REAL_GIT="$(command -v git)"
+cat > "$STUB/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+  if [ "\$a" = 'credential.helper=!gh auth git-credential' ] && [ -n "\${STUB_LOG:-}" ]; then
+    printf 'GH_TOKEN=%s\n' "\${GH_TOKEN:-}" > "\$STUB_LOG/git-auth-env"
+    printf '%s\n' "\$@" > "\$STUB_LOG/git-auth-args"
+  fi
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$STUB/git"
 
 # token の発行のスタブ: 引数と stdin (秘密鍵) を控え、token と App の bot を出す
 GH_TOK=ghs_night0123456789abcdef
@@ -117,10 +135,11 @@ pwd -P > "$STUB_LOG/srt-cwd"
 cat > "$STUB_LOG/srt-stdin"
 env > "$STUB_LOG/srt-env-all"
 for name in NR_CLAUDE_BIN CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_BASE_URL GH_TOKEN GIT_CONFIG_GLOBAL \
-  GIT_TERMINAL_PROMPT TMPDIR ANTHROPIC_API_KEY NR_OUT NR_DEFAULT_BRANCH INTEGRITY_HOME; do
+  GIT_TERMINAL_PROMPT TMPDIR ANTHROPIC_API_KEY NR_OUT NR_DEFAULT_BRANCH INTEGRITY_HOME NR_BUNDLE; do
   printf '%s=%s\n' "$name" "${!name:-}"
 done > "$STUB_LOG/srt-env"
 if [ -e "${INTEGRITY_HOME:-}" ]; then echo present; else echo absent; fi > "$STUB_LOG/integrity-home"
+ls -A "$(dirname "$NR_BUNDLE")" > "$STUB_LOG/srt-run-ls"
 for name in settings.json CLAUDE.md hooks skills rules agents; do
   printf '%s=%s\n' "$name" "$(readlink "$CLAUDE_CONFIG_DIR/$name")"
 done > "$STUB_LOG/srt-links"
@@ -227,7 +246,35 @@ case "${STUB_CLAUDE:-pr}" in
     git add change.txt >&2 && git commit -q -m "$(head -c 80000 /dev/zero | tr '\0' a)" >&2
     material
     ;;
+  pr-tamper-base)
+    # 秘密を入れた commit まで含めた default branch に差し替えると、base..candidate がその commit を外し、照合に掛からない
+    # 後の commit が同じファイルを書き換えると、log -p の削除行に秘密が出て照合に当たるので、別のファイルにする
+    printf 'token=claude-tok\n' > secret.txt
+    git add secret.txt >&2 && git commit -q -m "feat: secret" >&2
+    git bundle create --quiet "$TMPDIR/base.bundle" HEAD "refs/heads/$NR_DEFAULT_BRANCH" >&2
+    cp "$TMPDIR/base.bundle" "$NR_BUNDLE"
+    commit "hello"
+    material
+    ;;
+  pr-truncate-base)
+    commit "hello"
+    : > "$NR_BUNDLE"
+    material
+    ;;
+  pr-preplant)
+    # 実行ディレクトリの直下に、外が srt の後で作る publish.git を先に置く (srt の中では書けない場所。ここは srt の代わりのスタブ)
+    commit "hello"
+    mkdir "$(dirname "$NR_BUNDLE")/publish.git"
+    material
+    ;;
   pr-gitfile) printf 'gitdir: %s/.git\n' "$STUB_PRIVATE" > "$NR_OUT/head.bundle"; material ;;
+  pr-gitmodules-symlink)
+    # git add は symlink の .gitmodules を拒むので、tree を直接作る
+    blob="$(printf 'README' | git hash-object -w --stdin)"
+    tree="$({ git ls-tree HEAD; printf '120000 blob %s\t.gitmodules\n' "$blob"; } | git mktree)"
+    git update-ref HEAD "$(git commit-tree "$tree" -p HEAD -m 'feat: gitmodules')" >&2
+    material
+    ;;
   pr-orphan)
     # default branch と履歴のつながらない commit (bundle としては正しい)
     git checkout -q --orphan orphan >&2 && git rm -rq --cached . >&2
@@ -280,6 +327,51 @@ git -C "$seed" add README
 git -C "$seed" -c user.name=t -c user.email=t@example.com commit -q -m base
 git clone -q --bare "$seed" "$REMOTE"
 git -C "$REMOTE" config gc.auto 0
+# make_remote <repo の名前> <関数>: seed の clone で関数を実行し、その default branch を持つ repo を GitHub の代わりに置く
+make_remote() {
+  local w="$WORKDIR/seed-$1"
+  git clone -q "$seed" "$w"
+  git -C "$w" config gc.auto 0
+  git -C "$w" config maintenance.auto false
+  (cd "$w" && "$2")
+  git clone -q --bare "$w" "$REMOTE_BASE/ymnao/$1.git"
+  git -C "$REMOTE_BASE/ymnao/$1.git" config gc.auto 0
+}
+seed_commit() { git add -A && git_commit "$1"; }
+git_commit() { git -c user.name=t -c user.email=t@example.com commit -q -m "$1"; }
+with_gitmodules() {
+  printf '[submodule "x"]\n\tpath = x\n\turl = https://example.com/x.git\n' > .gitmodules
+  seed_commit gitmodules
+}
+with_gitlink() {
+  # Why not seed_commit: 作業ツリーに vendor/x が無いので、git add -A が gitlink を消す
+  git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),vendor/x" && git_commit gitlink
+}
+with_lfs() {
+  mkdir -p sub/deep && printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > sub/deep/.gitattributes
+  seed_commit lfs
+}
+with_lfs_root() {
+  printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > .gitattributes
+  seed_commit lfsroot
+}
+# 対照: LFS を使わない .gitattributes は扱う
+with_attrs() {
+  mkdir -p sub && printf '*.txt text\n' > sub/.gitattributes
+  seed_commit attrs
+}
+# 作者欄にメールアドレスの無い commit (git fsck の missingEmail)
+with_bad_commit() {
+  local bad
+  bad="$(printf 'tree %s\nauthor nobody\ncommitter nobody\n\nbad\n' "$(git rev-parse 'HEAD^{tree}')" \
+    | git hash-object --literally -t commit -w --stdin)" && git update-ref refs/heads/main "$bad"
+}
+make_remote submodule with_gitmodules
+make_remote gitlink with_gitlink
+make_remote lfs with_lfs
+make_remote lfsroot with_lfs_root
+make_remote attrs with_attrs
+make_remote badfsck with_bad_commit
 PRIVATE="$WORKDIR/private"
 git clone -q "$seed" "$PRIVATE"
 git -C "$PRIVATE" config gc.auto 0
@@ -329,7 +421,7 @@ run_case() {
     ANTHROPIC_API_KEY=leak CALLER_SECRET=leak "$@" \
     bash "$TARGET" "${CASE_REPO:-ymnao/example}" 42 > "$C/out" 2> "$C/err" || rc=$?
   RC="$rc"
-  PEND="$C/home/.local/state/night-run/pending/ymnao__example-42"
+  PEND="$C/home/.local/state/night-run/pending/$(nc_key "${CASE_REPO:-ymnao/example}" 42)"
   RUN="$(find "$C/home/.local/state/night-run/runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
   # srt の中から見えたパス (実行中の work/ の側)。物理パスは srt と claude の stub の pwd -P と比べる
   WORK="${RUN%/runs/*}/work/${RUN##*/}"
@@ -381,8 +473,8 @@ check "print: allowWrite は実行ディレクトリの clone と tmp と config
 check "print: denyWrite は config の symlink 6 つ" \
   eq "$(jq -r '.filesystem.denyWrite | map(sub(".*/work/[^/]+"; "RUN")) | join(",")' "$settings")" \
   "RUN/config/settings.json,RUN/config/CLAUDE.md,RUN/config/hooks,RUN/config/skills,RUN/config/rules,RUN/config/agents"
-check "print: 中継を起動しないので通信先は github.com だけ" \
-  eq "$(jq -c '.network.allowedDomains' "$settings")" '["github.com"]'
+check "print: 中継を起動しないので通信先は無い" \
+  eq "$(jq -c '.network.allowedDomains' "$settings")" '[]'
 check "print: 置換されない印が残らない" not grep -qE '\{(RUN|DOTFILES|UID|RELAY|USER_VAR_DIR)\}' "$settings"
 
 # --- 2. PR ができた ---
@@ -412,7 +504,19 @@ for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY
 done
 check "pr: 呼び出し元の環境を srt に持ち込まない" not grep -q '^CALLER_SECRET=' "$C/log/srt-env-all"
 check "pr: srt の中の環境に本物の token が無い" not grep -qE 'claude-tok|ghs_night0123456789abcdef' "$C/log/srt-env-all"
-check "pr: 通信先は中継と github.com だけ" eq "$(jq -c '.network.allowedDomains' "$C/log/srt-settings.json")" '["127.0.0.1:4242","github.com"]'
+check "pr: 通信先は中継だけ" eq "$(jq -c '.network.allowedDomains' "$C/log/srt-settings.json")" '["127.0.0.1:4242"]'
+check "pr: default branch の取得は App の token を GH_TOKEN で helper に渡す" has_line "GH_TOKEN=$GH_TOK" "$C/log/git-auth-env"
+check "pr: default branch の取得は手元の credential helper を外す" has_line "credential.helper=" "$C/log/git-auth-args"
+check "pr: default branch の取得の引数に token を書かない" not grep -qF "$GH_TOK" "$C/log/git-auth-args"
+check "pr: 中には外で作った default branch の bundle を渡す" has_line "NR_BUNDLE=$WORK/base.bundle" "$C/log/srt-env"
+check "pr: 中に渡した bundle は default branch と HEAD だけを持つ" \
+  eq "$(git bundle list-heads "$RUN/base.bundle" | cut -d ' ' -f 2 | LC_ALL=C sort | tr '\n' ' ')" "HEAD refs/heads/main "
+check "pr: 中に渡した bundle の default branch は GitHub の default branch と同じ commit" \
+  eq "$(git bundle list-heads "$RUN/base.bundle" refs/heads/main | cut -d ' ' -f 1)" "$(git -C "$REMOTE" rev-parse main)"
+check "pr: srt の起動時に実行ディレクトリの一覧を控えた" has_line base.bundle "$C/log/srt-run-ls"
+check "pr: srt の実行中は default branch を取った bare repo を置かない" not grep -qxE 'pre|publish\.git' "$C/log/srt-run-ls"
+check "pr: publish.git には default branch の名前の ref を作らない" \
+  not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/main
 check "pr: issue は書き込み権限のある人のコメントだけを渡す" \
   eq "$(jq -c '[.comments[].author]' "$RUN/issue/issue.json")" '["ymnao"]'
 check "pr: issue のラベルは名前の配列" eq "$(jq -c '.labels' "$RUN/issue/issue.json")" '["agent-ready"]'
@@ -578,6 +682,54 @@ run_case pr-no-commit STUB_CLAUDE=pr-no-commit
 check "pr-no-commit: exit 2" eq "$RC" 2
 check "pr-no-commit: 何も公開しない" published_nothing
 check "pr-no-commit: 理由をコメントする" contains "PR の材料" "$PEND/comment.md"
+run_case pr-gitmodules-symlink STUB_CLAUDE=pr-gitmodules-symlink
+check "pr-gitmodules-symlink: 中が返した symlink の .gitmodules は fsck で弾いて exit 2" eq "$RC" 2
+check "pr-gitmodules-symlink: 何も公開しない" published_nothing
+check "pr-gitmodules-symlink: 候補として取り込まない" not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/candidate
+check "pr-gitmodules-symlink: 理由をコメントする" contains "git fsck で弾かれる" "$PEND/comment.md"
+
+run_case pr-preplant STUB_CLAUDE=pr-preplant
+check "pr-preplant: 先に置かれた publish.git は使わず exit 2" eq "$RC" 2
+check "pr-preplant: 何も公開しない" published_nothing
+check "pr-preplant: 理由をコメントする" contains "新しく作れなかった" "$PEND/comment.md"
+
+run_case pr-truncate-base STUB_CLAUDE=pr-truncate-base
+check "pr-truncate-base: 読めなくなった base.bundle は exit 2" eq "$RC" 2
+check "pr-truncate-base: 何も公開しない" published_nothing
+check "pr-truncate-base: 理由をコメントする" contains "取り込み直せなかった" "$PEND/comment.md"
+
+run_case pr-tamper-base STUB_CLAUDE=pr-tamper-base
+check "pr-tamper-base: 中が差し替えた base.bundle は開始時の SHA と合わず exit 2" eq "$RC" 2
+check "pr-tamper-base: 何も公開しない" published_nothing
+check "pr-tamper-base: 理由をコメントする" contains "実行中に書き換えられた" "$PEND/comment.md"
+check "pr-tamper-base: 期待した SHA を残す" contains "expected $(git -C "$REMOTE" rev-parse main)" "$RUN/scan/base.log"
+
+# --- 7. default branch の内容 ---
+for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|Git LFS を使う" "lfsroot|Git LFS を使う" \
+  "badfsck|git fsck で弾かれる"; do
+  name="${spec%%|*}"
+  CASE_REPO="ymnao/$name" run_case "content-$name"
+  check "content-$name: exit 2" eq "$RC" 2
+  check "content-$name: srt を起動しない" absent "$C/log/srt-env"
+  check "content-$name: agent-failed を付ける" labeled
+  check "content-$name: 理由をコメントする" contains "${spec#*|}" "$PEND/comment.md"
+  check "content-$name: usage.tsv の outcome" eq "$(col 4)" runner-failed
+  check "content-$name: 実行ディレクトリを runs/ へ移す" test -n "$RUN"
+  check "content-$name: out/ を残さない" absent "$RUN/out"
+done
+# 止めた理由を登録できなければ exit 3 (pending の置き場をファイルで塞ぐ)
+mkdir -p "$WORKDIR/case-content-pending-fail/home/.local/state/night-run"
+: > "$WORKDIR/case-content-pending-fail/home/.local/state/night-run/pending"
+CASE_REPO=ymnao/submodule run_case content-pending-fail
+check "content-pending-fail: 止めた理由を登録できなければ exit 3" eq "$RC" 3
+check "content-pending-fail: srt を起動しない" absent "$C/log/srt-env"
+check "content-pending-fail: 登録できなかったと stderr に出す" contains "pending に登録できなかった" "$C/err"
+CASE_REPO=ymnao/attrs run_case content-attrs
+check "content-attrs: LFS を使わない .gitattributes なら PR の候補を登録する" eq "$RC" 0
+CASE_REPO=ymnao/missing run_case fetch-fail
+check "fetch-fail: default branch を取れなければ exit 1" eq "$RC" 1
+check "fetch-fail: srt を起動しない" absent "$C/log/srt-env"
+check "fetch-fail: 理由を stderr に出す" contains "default branch を取得できない" "$C/err"
 
 # --- 4. /dev が止めた ---
 run_case dev-failed STUB_CLAUDE=dev-failed

@@ -6,27 +6,31 @@
 #   night-run.sh --print-srt-settings <owner/repo> <issue>
 #
 # 流れ: Keychain から資格情報を読み、読み取り専用の GitHub App の token をこの repo だけに発行する →
-# issue を取って実行ディレクトリに書く → Claude の認証の中継を起動する →
-# srt の中で GitHub から clone して claude -p を 1 回起動する (scripts/lib/night-run-inner.sh) →
+# issue を取って実行ディレクトリに書く → 外で default branch を取って検査し、bundle にする →
+# Claude の認証の中継を起動する → srt の中でその bundle から clone して claude -p を 1 回起動する
+# (scripts/lib/night-run-inner.sh) →
 # 中が書いた結果 (commit の bundle と PR の題と本文、または止めた理由) を秘密と照合してから、PR の候補か
 # issue へのコメントの材料として pending に登録する → 消費量を usage.tsv に足す
 #
 # - GitHub には書き込まない (書き込める資格情報を持たない)。push・PR の作成・issue へのコメントとラベルは、
 #   朝に user が scripts/night-publish.sh で pending から行う (#567)
 # - srt の中には秘密を渡さない。claude には偽の token だけを渡し、中継 (scripts/lib/night-run-relay.mjs) が
-#   ヘッダーだけを本物に差し替える。GitHub の token も渡さない
+#   ヘッダーだけを本物に差し替える。GitHub の token も渡さず、srt の通信先にも GitHub を入れない
 #   (理由は docs/night-runner-isolation.md の「資格情報」)
-# - srt の外では clone の中で git を打たない。bundle は、ここで作った bare repo に取り込む
+# - srt の外では clone の中で git を打たない。GitHub からの取得も中の bundle の取り込みも、ここで作った bare repo で行う
+# - submodule と LFS を使う repo は扱わない (中から取りに行けない)。srt を起動せずに止めた理由を登録する
 # - 実行ディレクトリ: 実行中は ~/.local/state/night-run/work/<owner>__<repo>-<issue>-<UTC 時刻>/ で、
 #   終了時に runs/ の同じ名前へ移す。runner.pid / CONDITIONS.md / issue/ / srt-settings.json / stream.jsonl / stderr.log /
 #   relay.log / relay-port / git/ / cwd/ / transcript/ (この実行の transcript の写し) / result/ (中が書いた結果の写し) /
-#   publish.git / scan/ (照合したもの) / pr-body.md / secretlint.log / failure-comment.md か dev-comment.md が残る。
+#   publish.git (srt の後で作る) / base.bundle (中に渡した default branch) / pre/ (srt の前に止めた回だけ。default branch の検査) /
+#   scan/ (照合したもの) / pr-body.md / secretlint.log /
+#   failure-comment.md か dev-comment.md が残る。
 #   PR の候補は、朝に night-publish.sh が publish.git・scan/title.txt・pr-body.md を読んで公開する。srt の中から書けた clone/ / tmp/ / config/ / out/ は、移した後に消す
 #   (消せないものが残ったら、最後に実行ディレクトリを chmod 000 にする)
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
-#   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は github.com だけ)
+#   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は無い)
 #
 # exit: 0 = PR の候補を pending に登録した / 2 = 止めた理由を pending に登録した / 1 = 起動できなかった (stderr を見る) /
 #       3 = 走ったが、pending に登録できなかった
@@ -263,9 +267,13 @@ prompt="$run/CONDITIONS.md を読み、/dev ${issue} を非対話で実行する
 relay_pid=""
 copy_failed=0
 scrubbed=0
+duration_sec=0
+started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+start_epoch="$(date +%s)"
 finalize() {
   [[ -z "$relay_pid" ]] || kill "$relay_pid" 2>/dev/null || true
   [[ "$run" == "$work" ]] || return 0
+  duration_sec=$(( $(date +%s) - start_epoch ))
   if mv "$work" "$final"; then
     run="$final"
   else
@@ -307,6 +315,99 @@ on_exit() {
 }
 trap on_exit EXIT
 
+pgit() {
+  nc_pgit "$run/publish.git" "$@"
+}
+
+status=0
+outcome="unknown"
+rc=""
+subtype="none"
+
+# add_failure <理由>: 止めた理由のコメントを書いて pending に登録する
+add_failure() {
+  outcome="runner-failed"
+  { printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$1" "$run_id" \
+    > "$run/failure-comment.md" && nc_add_failed "$repo" "$issue" "$run/failure-comment.md"; } || status=1
+}
+
+# finish <result の JSON の 1 行>: 消費量を usage.tsv に足して、結果に合わせて終える
+finish() {
+  local usage="$STATE_DIR/usage.tsv"
+  [[ "$status" == 0 ]] || printf 'night-run: 結果を pending に登録できなかった\n' >&2
+  if [[ ! -e "$usage" ]]; then
+    printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
+  fi
+  # pr_url の列は、公開を朝に移した (#567) ので空のまま。列の位置は前の行とそろえて残す
+  jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
+    --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" \
+    '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, "", $run] | map(tostring) | @tsv' \
+    <<<"$1" >> "$usage"
+  printf 'night-run: %s#%s → %s (run: %s)\n' "$repo" "$issue" "$outcome" "$run_id"
+  [[ "$status" == 0 ]] || exit 3
+  [[ "$outcome" == "pr" ]] || exit 2
+  exit 0
+}
+
+# 作業の元は外で取り、中には bundle だけを渡す (中に GitHub の token を渡さない)。App の token は gh の credential
+# helper から git に渡し、argv・URL・設定ファイルに書かない。
+# Why not GH_TOKEN を前置きしない形: helper は user の keyring の token を返す (2026-12-15 実測、gh 2.107.0)。
+# Why not --all や tag も入れる: refs/pull/* は中で使わない。tag は dotfiles の /dev では使わず、照合の base と同じものだけを渡す
+# Why not 取った bare repo を srt の後の照合と朝の push にそのまま使う: 実行中は中から読める $run の下にあり、
+# 書けないことは Seatbelt の規則だけに頼ることになる。検査の後に消し、srt の後で作り直して SHA を照合する
+pre="$run/pre"
+pre_git() {
+  nc_pgit "$pre/base.git" "$@"
+}
+mkdir -p "$pre/base.git" || die "default branch を取る bare repo を作れない"
+pre_git init --quiet --bare . || die "default branch を取る bare repo を作れない"
+GH_TOKEN="$gh_token" pre_git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+  fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
+  || die "default branch を取得できない: $default_branch"
+base_sha="$(pre_git rev-parse --verify -q 'refs/remotes/origin/base^{commit}')" || die "default branch を読めない"
+
+# unsupported_reason: 扱わない repo なら理由を stdout に出す。tree を読めなければ 1。
+# submodule と LFS の中身は bundle に入らず、中から GitHub にも届かないので、作業の途中で取得に失敗する
+unsupported_reason() {
+  local tree="$pre/base-tree" rc=0
+  # Why not ls-tree | grep -q: grep が先に終わると ls-tree が SIGPIPE で落ち、pipefail で「無い」側になる。
+  # Why not ループで 1 行ずつ: 10 万件の tree で 3.6 秒かかる (grep は 0.04 秒。2026-12-15 実測、bash 3.2)
+  pre_git ls-tree -r -z refs/remotes/origin/base > "$tree" || return 1
+  LC_ALL=C grep -qzE -e '^160000 ' -e $'\t\\.gitmodules$' "$tree" || rc=$?
+  case "$rc" in
+    0) printf 'submodule を使う repo は扱わない'; return 0 ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+  rc=0
+  # :(glob)**/ は直下の .gitattributes にも当たる (git 2.56.1 で実測)
+  pre_git grep -qF 'filter=lfs' refs/remotes/origin/base -- ':(glob)**/.gitattributes' || rc=$?
+  case "$rc" in
+    0) printf 'Git LFS を使う repo は扱わない' ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+}
+
+# 毎回同じ理由で落ちる repo の内容の問題は、exit 1 (night-batch.sh がその夜を打ち切る) にせず、止めた理由を登録して
+# exit 2 にする
+if ! pre_git fsck --no-dangling --no-progress > "$pre/fsck.log" 2>&1; then
+  pre_reason="default branch に git fsck で弾かれる object がある"
+else
+  pre_reason="$(unsupported_reason)" || die "default branch の tree を読めない"
+fi
+if [[ -n "$pre_reason" ]]; then
+  finalize
+  add_failure "${pre_reason}。何もしていない"
+  finish '{"rate_limits": ""}'
+fi
+# HEAD を含まない bundle から clone すると checkout されない (remote HEAD refers to nonexistent ref。git 2.56.1 で実測)。
+{ pre_git update-ref "refs/heads/$default_branch" "$base_sha" \
+  && pre_git symbolic-ref HEAD "refs/heads/$default_branch" \
+  && pre_git bundle create --quiet "$run/base.bundle" HEAD "refs/heads/$default_branch"; } \
+  || die "default branch を bundle にできない"
+rm -rf "$pre" || die "default branch を取った bare repo を消せない"
+
 # token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
 # Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
 fake_token="sk-ant-oat01-night-run-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -326,9 +427,6 @@ write_srt_settings "127.0.0.1:$relay_port"
 jq -n --arg d "$DOTFILES_DIR" '{permissions: {allow: ["Read(/\($d)/claude/**)", "Read(/\($d)/agents/**)"]}}' \
   > "$run/claude-settings.json" || die "claude の追加の設定を作れない"
 
-started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-start_epoch="$(date +%s)"
-
 # Why not 前景で実行して timeout(1) で止める: macOS に timeout が無く、claude の子プロセスまで止めたい。
 # set -m で srt を独立したプロセスグループに入れ、グループごとシグナルを送る。
 # set -m の背景ジョブは stdin を /dev/null に付け替えないので、明示する (claude -p が stdin を読む)。
@@ -341,7 +439,7 @@ env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="$
   CLAUDE_CODE_OAUTH_TOKEN="$fake_token" ANTHROPIC_BASE_URL="http://127.0.0.1:$relay_port" \
   GH_CONFIG_DIR="$run/tmp/gh" GIT_CONFIG_GLOBAL="$run/git/config" GIT_TERMINAL_PROMPT=0 \
   INTEGRITY_HOME="$run/no-home" \
-  NR_GITHUB_URL="$GITHUB_URL" NR_REPO="$repo" NR_CLONE="$run/clone" NR_OUT="$run/out" \
+  NR_BUNDLE="$run/base.bundle" NR_CLONE="$run/clone" NR_OUT="$run/out" \
   NR_DEFAULT_BRANCH="$default_branch" NR_CLAUDE_BIN="$claude_bin" NR_MAX_TURNS="$MAX_TURNS" NR_PROMPT="$prompt" \
   NR_CLAUDE_SETTINGS="$run/claude-settings.json" \
   "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \
@@ -375,7 +473,6 @@ set +m
 timed_out=0
 [[ ! -e "$run/timed-out" ]] || timed_out=1
 finalize
-duration_sec=$(( $(date +%s) - start_epoch ))
 
 # 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
 # 最後の result に、rate_limit_event の種類ごとの最後の使用率を .rate_limits として足した 1 行にする
@@ -413,26 +510,41 @@ contains_secret() {
     > "$run/secretlint.log" 2>&1
 }
 
-pgit() {
-  nc_pgit "$run/publish.git" "$@"
-}
-
 # bundle を外の bare repo に取り込んで照合し、PR の候補の材料を $run/pending-src に置く。
+# 照合の base は、中に渡したのと同じ開始時の default branch (refs/remotes/origin/base) で、GitHub から取り直さない。
 # 失敗の理由は $prepare_error に入れる (コメントに書くため。サブシェルで呼ばない)
 prepare_error=""
 prepare_pr() {
   local title body="$run/pr-body.md" scan="$run/scan"
-  mkdir -p "$scan"
-  mkdir -p "$run/publish.git"
+  local got
+  # Why not mkdir -p: 既にあるもの (中が置いた hook や symlink) をそのまま使うことになる。新しく作れなければ止める
+  if ! mkdir "$scan" "$run/publish.git"; then
+    prepare_error="照合に使うディレクトリを新しく作れなかった"
+    return 1
+  fi
+  # base.bundle は実行中に中から読めた場所にあり、書けないことは Seatbelt の規則だけが守るので、
+  # 取り込んだ後で開始時に控えた SHA と照合する
+  if ! { pgit init --quiet --bare . \
+    && pgit bundle verify --quiet "$run/base.bundle" \
+    && pgit fetch --quiet --no-tags "$run/base.bundle" "refs/heads/$default_branch:refs/remotes/origin/base"; } 2> "$scan/base.log"; then
+    prepare_error="開始時の default branch を取り込み直せなかった"
+    return 1
+  fi
+  got="$(pgit rev-parse --verify -q refs/remotes/origin/base 2>> "$scan/base.log" || true)"
+  if [[ "$got" != "$base_sha" ]]; then
+    printf 'expected %s\ngot %s\n' "$base_sha" "$got" >> "$scan/base.log"
+    prepare_error="中に渡した default branch の bundle が実行中に書き換えられた (開始時の SHA と合わない。scan/base.log)"
+    return 1
+  fi
   # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
   # 手元の別の repo の履歴を取り込む。取り込む前に bundle であることを、push の前に default branch と履歴が
-  # つながることを確かめる
-  if ! { pgit init --quiet --bare . \
-    && pgit fetch --quiet --no-tags "$GITHUB_URL/$repo.git" "refs/heads/$default_branch:refs/remotes/origin/base" \
-    && pgit bundle verify --quiet "$run/result/head.bundle" \
-    && pgit fetch --quiet --no-tags "$run/result/head.bundle" "HEAD:refs/heads/candidate" \
+  # つながることを確かめる。
+  # Why not fsck なしで取り込む: symlink の .gitmodules のような object は bundle verify も素の fetch も通る
+  # (git 2.56.1 で実測)。朝の push で GitHub に持ち込まない
+  if ! { pgit bundle verify --quiet "$run/result/head.bundle" \
+    && pgit -c transfer.fsckObjects=true fetch --quiet --no-tags "$run/result/head.bundle" "HEAD:refs/heads/candidate" \
     && pgit merge-base refs/remotes/origin/base refs/heads/candidate > /dev/null; } 2> "$scan/git.log"; then
-    prepare_error="中が作った commit を取り込めなかった (bundle でないか、default branch と履歴がつながらない)"
+    prepare_error="中が作った commit を取り込めなかった (bundle でないか、git fsck で弾かれる object があるか、default branch と履歴がつながらない)"
     return 1
   fi
   if [[ -z "$(pgit rev-list -n 1 refs/remotes/origin/base..refs/heads/candidate)" ]]; then
@@ -485,9 +597,7 @@ prepare_pr() {
     || { prepare_error="PR の候補を登録できなかった"; return 1; }
 }
 
-status=0
 reason=""
-outcome="unknown"
 comment_extra=""
 if [[ "$timed_out" == 1 ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"
@@ -520,26 +630,10 @@ else
 fi
 
 if [[ -n "$reason" ]]; then
-  outcome="runner-failed"
-  { printf '夜間ランナーがこの issue を止めました。\n\n- 理由: %s\n- run: `%s`\n' "$reason" "$run_id" \
-    > "$run/failure-comment.md" && nc_add_failed "$repo" "$issue" "$run/failure-comment.md"; } || status=1
+  add_failure "$reason"
 elif [[ -n "$comment_extra" ]]; then
   nc_add_failed "$repo" "$issue" "$comment_extra" || status=1
 else
   nc_add_pending "$repo" "$issue" "$run/pending-src" || status=1
 fi
-[[ "$status" == 0 ]] || printf 'night-run: 結果を pending に登録できなかった\n' >&2
-
-usage="$STATE_DIR/usage.tsv"
-if [[ ! -e "$usage" ]]; then
-  printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
-fi
-# pr_url の列は、公開を朝に移した (#567) ので空のまま。列の位置は前の行とそろえて残す
-jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
-  --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" \
-  '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, "", $run] | map(tostring) | @tsv' \
-  <<<"$result" >> "$usage"
-
-printf 'night-run: %s#%s → %s (run: %s)\n' "$repo" "$issue" "$outcome" "$run_id"
-[[ "$status" == 0 ]] || exit 3
-[[ "$outcome" == "pr" ]] || exit 2
+finish "$result"

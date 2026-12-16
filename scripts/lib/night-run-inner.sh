@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# scripts/night-run.sh が srt の中で起動する部分。GitHub から clone して claude -p を 1 回動かし、
-# 作った commit を git bundle にして外へ渡す
+# scripts/night-run.sh が srt の中で起動する部分。外が作った default branch の bundle から clone して claude -p を
+# 1 回動かし、作った commit を git bundle にして外へ渡す
 #
-# 値はすべて環境変数で受け取る (NR_GITHUB_URL / NR_REPO / NR_CLONE / NR_OUT / NR_DEFAULT_BRANCH /
+# 値はすべて環境変数で受け取る (NR_BUNDLE / NR_CLONE / NR_OUT / NR_DEFAULT_BRANCH /
 # NR_CLAUDE_BIN / NR_MAX_TURNS / NR_PROMPT / NR_CLAUDE_SETTINGS)
 #
 # stdout は claude の stream-json だけにする (呼び側が jq で読む)。git の出力は stderr へ
@@ -11,7 +11,8 @@
 set -uo pipefail
 # Why not set -e: claude が失敗しても、作れた commit は bundle にして外へ渡す (外が止め方を決める)
 
-git clone --quiet "${NR_GITHUB_URL}/${NR_REPO}.git" "$NR_CLONE" >&2 || exit 1
+# Why not GitHub から clone: 中には GitHub の token を渡さず、通信先にも github.com を入れない (private な repo を読めない)
+git clone --quiet "$NR_BUNDLE" "$NR_CLONE" >&2 || exit 1
 cd "$NR_CLONE" || exit 1
 
 # srt は NO_PROXY に 127.0.0.1 を入れる。そのままだと claude が中継へ直接つなごうとし、Seatbelt が
