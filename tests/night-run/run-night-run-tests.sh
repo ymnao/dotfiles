@@ -232,10 +232,19 @@ case "${STUB_CLAUDE:-pr}" in
     material
     ;;
   pr-tamper-base)
-    # 中の commit まで含めた default branch に差し替えると、base..candidate から中の commit が外れる
-    commit "hello"
+    # 秘密を入れた commit まで含めた default branch に差し替えると、base..candidate がその commit を外し、照合に掛からない
+    # 後の commit が同じファイルを書き換えると、log -p の削除行に秘密が出て照合に当たるので、別のファイルにする
+    printf 'token=claude-tok\n' > secret.txt
+    git add secret.txt >&2 && git commit -q -m "feat: secret" >&2
     git bundle create --quiet "$TMPDIR/base.bundle" HEAD "refs/heads/$NR_DEFAULT_BRANCH" >&2
     cp "$TMPDIR/base.bundle" "$NR_BUNDLE"
+    commit "hello"
+    material
+    ;;
+  pr-preplant)
+    # 実行ディレクトリの直下に、外が srt の後で作る publish.git を先に置く (srt の中では書けない場所。ここは srt の代わりのスタブ)
+    commit "hello"
+    mkdir "$(dirname "$NR_BUNDLE")/publish.git"
     material
     ;;
   pr-gitfile) printf 'gitdir: %s/.git\n' "$STUB_PRIVATE" > "$NR_OUT/head.bundle"; material ;;
@@ -476,8 +485,9 @@ check "pr: 中に渡した bundle は default branch と HEAD だけを持つ" \
   eq "$(git bundle list-heads "$RUN/base.bundle" | cut -d ' ' -f 2 | LC_ALL=C sort | tr '\n' ' ')" "HEAD refs/heads/main "
 check "pr: 中に渡した bundle の default branch は GitHub の default branch と同じ commit" \
   eq "$(git bundle list-heads "$RUN/base.bundle" refs/heads/main | cut -d ' ' -f 1)" "$(git -C "$REMOTE" rev-parse main)"
+check "pr: srt の起動時に実行ディレクトリの一覧を控えた" has_line base.bundle "$C/log/srt-run-ls"
 check "pr: srt の実行中は default branch を取った bare repo を置かない" not grep -qxE 'pre|publish\.git' "$C/log/srt-run-ls"
-check "pr: publish.git に bundle のために立てた refs/heads/main を残さない" \
+check "pr: publish.git には default branch の名前の ref を作らない" \
   not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/main
 check "pr: issue は書き込み権限のある人のコメントだけを渡す" \
   eq "$(jq -c '[.comments[].author]' "$RUN/issue/issue.json")" '["ymnao"]'
@@ -650,10 +660,16 @@ check "pr-gitmodules-symlink: 何も公開しない" published_nothing
 check "pr-gitmodules-symlink: 候補として取り込まない" not git -C "$RUN/publish.git" rev-parse --verify -q refs/heads/candidate
 check "pr-gitmodules-symlink: 理由をコメントする" contains "git fsck で弾かれる" "$PEND/comment.md"
 
+run_case pr-preplant STUB_CLAUDE=pr-preplant
+check "pr-preplant: 先に置かれた publish.git は使わず exit 2" eq "$RC" 2
+check "pr-preplant: 何も公開しない" published_nothing
+check "pr-preplant: 理由をコメントする" contains "新しく作れなかった" "$PEND/comment.md"
+
 run_case pr-tamper-base STUB_CLAUDE=pr-tamper-base
 check "pr-tamper-base: 中が差し替えた base.bundle は開始時の SHA と合わず exit 2" eq "$RC" 2
 check "pr-tamper-base: 何も公開しない" published_nothing
-check "pr-tamper-base: 理由をコメントする" contains "取り込み直せなかった" "$PEND/comment.md"
+check "pr-tamper-base: 理由をコメントする" contains "実行中に書き換えられた" "$PEND/comment.md"
+check "pr-tamper-base: 期待した SHA を残す" contains "expected $(git -C "$REMOTE" rev-parse main)" "$RUN/scan/base.log"
 
 # --- 7. default branch の内容 ---
 for spec in "submodule|submodule を使う" "gitlink|submodule を使う" "lfs|Git LFS を使う" "badfsck|git fsck で弾かれる"; do

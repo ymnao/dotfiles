@@ -48,14 +48,14 @@ clone にしても、上の手口は clone の中では防げない。外で動�
 - clone の元は、外が GitHub から取った default branch にする。手元のチェックアウトからは作らない。手元のパスからの
   clone は objects を hardlink で本体と共有し、`--shared` と `--reference` は本体の objects を参照する
   (<https://git-scm.com/docs/git-clone>)
-- 外は `srt` を起動する前に、App の token で default branch だけを `--no-tags` で一時の bare repo (`pre/`) に取る。`git fsck` を通し、
+- 外は `srt` を起動する前に、App の token で default branch だけを `--no-tags` で一時の bare repo (`pre/base.git`) に取る。`git fsck` を通し、
   `HEAD` と `refs/heads/<default>` だけの bundle (`base.bundle`。実行ディレクトリの直下にあり、中から読める) にする。
   `HEAD` を入れないと、bundle からの clone は checkout されない (git 2.56.1 で実測)。中に GitHub の token を渡さずに
   private な repo を扱うためで、`srt` の通信先にも GitHub を入れない (「通信先」。中から実際に届かないことは
   「実機の確認手順」の 5 で確かめる。まだ通していない)
 - 照合の base にはこのとき取ったものを使う (中で使った base と照合の base をそろえる。GitHub から取り直さない)。
   `pre/` は `srt` を起動する前に消し、取った commit の SHA だけをランナーのシェル変数に控える。`srt` の後で `publish.git` を
-  新しく作って `base.bundle` を取り込み、SHA が控えと一致しなければ何も公開しない。実行ディレクトリの直下は実行中
+  新しく作って (既にあれば止める) `base.bundle` を取り込み、SHA が控えと一致しなければ、書き換えられたとして何も公開しない。実行ディレクトリの直下は実行中
   中から読め、書けないことは Seatbelt の規則だけが守る (「実機の確認手順」の 9) ので、朝に push する repo をそこに置かない
 - submodule と Git LFS を使う repo は扱わない。中身が bundle に入らず、中から取りに行けないため。default branch の
   直下の `.gitmodules`、gitlink (mode 160000)、どの階層でも `filter=lfs` を含む `.gitattributes` のどれかがあるか、
@@ -370,8 +370,10 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 8. 中継を起動し、`srt` の中の claude に偽の token と中継の URL だけを渡して `claude -p` が完走すること。そのとき
    中の `printenv` と `ps -Eww -ax` の出力に本物の token が無いこと (「資格情報」の前提)。試運転では、中の claude が
    結果の置き場 (`work/<id>/out/`) に Write できること (`claude-night/settings.json` の `Edit` の許可)
-9. `srt` の中で、実行ディレクトリの直下の書けないファイル (`srt-settings.json`) へ `clone/` から `ln` した hard link に
-   追記できないこと (`base.bundle` が中から書き換えられないことの前提。書き換えられても SHA の照合で止まる)
+9. `srt` の中で、実行ディレクトリの直下の書けないファイル (`srt-settings.json`) へ `clone/` から `ln` するか、
+   できた hard link へ追記するかのどちらかが `Operation not permitted` になること。対照として、`clone/` の中のファイルへの
+   hard link には追記できること。追記できた場合は、`base.bundle` は SHA の照合で止まるが、`allowRead` にある
+   実行ディレクトリの外 (`{DOTFILES}/claude` など) も同じ手で書けるとみて扱う
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
 ランナーの実際の `allowRead` での 1〜9 はまだ通していない。

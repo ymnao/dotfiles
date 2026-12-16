@@ -516,13 +516,24 @@ contains_secret() {
 prepare_error=""
 prepare_pr() {
   local title body="$run/pr-body.md" scan="$run/scan"
-  mkdir -p "$scan" "$run/publish.git"
-  # base.bundle は中から読めた場所にあるので、取り込んだ後で開始時に控えた SHA と照合する
+  local got
+  # Why not mkdir -p: 既にあるもの (中が置いた hook や symlink) をそのまま使うことになる。新しく作れなければ止める
+  if ! mkdir "$scan" "$run/publish.git"; then
+    prepare_error="照合に使うディレクトリを新しく作れなかった"
+    return 1
+  fi
+  # base.bundle は実行中に中から読めた場所にあり、書けないことは Seatbelt の規則だけが守るので、
+  # 取り込んだ後で開始時に控えた SHA と照合する
   if ! { pgit init --quiet --bare . \
     && pgit bundle verify --quiet "$run/base.bundle" \
-    && pgit fetch --quiet --no-tags "$run/base.bundle" "refs/heads/$default_branch:refs/remotes/origin/base" \
-    && [[ "$(pgit rev-parse --verify -q 'refs/remotes/origin/base^{commit}')" == "$base_sha" ]]; } 2> "$scan/base.log"; then
+    && pgit fetch --quiet --no-tags "$run/base.bundle" "refs/heads/$default_branch:refs/remotes/origin/base"; } 2> "$scan/base.log"; then
     prepare_error="開始時の default branch を取り込み直せなかった"
+    return 1
+  fi
+  got="$(pgit rev-parse --verify -q refs/remotes/origin/base 2>> "$scan/base.log" || true)"
+  if [[ "$got" != "$base_sha" ]]; then
+    printf 'expected %s\ngot %s\n' "$base_sha" "$got" >> "$scan/base.log"
+    prepare_error="中に渡した default branch の bundle が実行中に書き換えられた (開始時の SHA と合わない。scan/base.log)"
     return 1
   fi
   # Why not そのまま fetch: git fetch は bundle でないファイル (gitdir: <path> の 1 行) も repo として読み、
