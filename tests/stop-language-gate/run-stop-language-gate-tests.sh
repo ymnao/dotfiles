@@ -26,7 +26,7 @@ trap 'rm -rf "$T"' EXIT
 pass=0
 fail=0
 # 独立した定数として持つ (ケース定義から導出しない)
-EXPECTED_CASES=23
+EXPECTED_CASES=24
 
 mkdir -p "$T/ja" "$T/ja-cap" "$T/en" "$T/nolang" "$T/broken" "$T/home/.claude" || exit 1
 printf '%s\n' '{"language": "japanese"}' > "$T/ja/settings.json"
@@ -72,6 +72,14 @@ JA_AFTER_PATH='設定は~/.claude/settings.jsonに書いてあり、hookはclaud
 | Changed files | 2 files |
 | Risk tier | normal |
 | Review | pending |'
+# バッククォートで囲まないパスを並べた日本語の報告 (パスの除去が効かないと止まる)
+JA_WITH_PATHS='変更したファイルは次のとおりです。
+- claude/hooks/stop-language-gate.sh
+- tests/stop-language-gate/run-stop-language-gate-tests.sh
+- claude/settings.json
+- tests/run-gate.sh
+- agents/hooks/stop-verify-gate.sh
+- claude/hooks/language-reminder.sh'
 # 英文がインラインコードの中にだけある報告
 JA_WITH_INLINE='コミットの題は `fix: keep the watcher alive when the linked config directory is removed and created again` にしました。本文は `the watcher now follows the link target and restarts itself after the directory comes back` と `the old handle is closed before a new one is opened so that no events are lost` です。'
 # 英単語を含むクエリ付きの URL を並べた日本語の報告 (URL の除去が効かないと止まる)
@@ -140,6 +148,7 @@ run "英文がインラインコードの中だけなら通す" pass "$JA_WITH_I
 run "英単語を含むクエリ付きの URL は数えない" pass "$JA_WITH_URLS"
 run "URL の直後に続く日本語は消さずに数える" pass "$JA_AFTER_URL"
 run "パスの直後に続く日本語は消さずに数える" pass "$JA_AFTER_PATH"
+run "バッククォートで囲まないパスは数えない" pass "$JA_WITH_PATHS"
 run "CLAUDE_CONFIG_DIR が無ければ HOME の .claude を読んで止める" block "$EN_REPORT" "@home"
 run "英単語 3 語の短文は通す" pass "No response requested."
 run "英単語 7 語は通す (下限の手前)" pass "Four agents are running in the background."
