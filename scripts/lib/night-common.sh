@@ -101,7 +101,7 @@ nc_valid_branch() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$1" != *..* ]]
 }
 
-# nc_pgit <bare repo> <git の引数...>: night-run.sh が作る publish.git を、user の git の設定 (hook・filter) を
+# nc_pgit <bare repo> <git の引数...>: night-run.sh が作る bare repo (publish.git と pre/base.git) を、user の git の設定 (hook・filter) を
 # 持ち込まずに扱う
 nc_pgit() {
   local dir="$1"
