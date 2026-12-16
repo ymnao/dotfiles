@@ -259,6 +259,11 @@
           },
           {
             "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/stop-language-gate.sh\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "osascript -e 'display notification \"タスクが完了しました\" with title \"Claude Code\" sound name \"Glass\"'"
           }
         ]
