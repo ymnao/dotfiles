@@ -38,7 +38,7 @@ printf '%s\n' '{"language": ' > "$T/broken/settings.json"
 
 EN_REPORT='The review loop is done, with fixes committed through `6596550`. Lint and type checks pass, and nothing is pushed yet. Before I open the PR, please run the tests on your machine.'
 JA_REPORT='レビューは 2 周とも終わり、修正は `6596550` までコミットしました。lint と型検査は通っていて、まだ push していません。'
-# 英語の PR テンプレートの表を含む日本語の報告 (この fixture の指標は 0.54)
+# 英語の PR テンプレートの表を含む日本語の報告
 JA_WITH_TABLE='PR を作りました: https://github.com/ymnao/dotfiles/pull/355
 
 | Item | Detail |
@@ -49,7 +49,7 @@ JA_WITH_TABLE='PR を作りました: https://github.com/ymnao/dotfiles/pull/355
 | Risk tier | normal |
 
 merge はしていません。CI は green で、merge 判定は no look merge 可にしています。'
-# 日本語の用語を引用した英語の報告 (会話ログで指標 0.16 だった形。この fixture は 0.18)
+# 日本語の用語を引用した英語の報告 (会話ログにあった形)
 EN_WITH_QUOTE='Simplify pass came back with no substantive findings. Both suggestions are optional, so I am leaving them as they are: the test name "反映後も止めたままにする" still describes it. I will not change anything else in this round of the review.'
 # URL の直後に空白を挟まず日本語が続く報告 (URL の除去が日本語まで消すと止まる)
 JA_AFTER_URL='PR を作りました。https://github.com/example/repo/pull/1を確認してください。CIは通っていて、mergeはまだしていません。レビューが済んだら教えてください。
@@ -91,22 +91,16 @@ git log --oneline -5
 
 成功すると直近 5 件が表示されます。'
 
-# run <name> <expect: pass|block> <message|-> [config-dir|@home] [stop_hook_active] [event]
-#   message に - を渡すと last_assistant_message を payload に入れない
+# check <name> <expect: pass|block> <payload> [config-dir|@home]
 #   config-dir に @home を渡すと CLAUDE_CONFIG_DIR を外し、HOME の .claude を読ませる (live の hook が通る経路)
-#   payload は here-string で渡す (hook が stdin を読まずに終わる分岐で、パイプだと書き手が SIGPIPE を受けうる)
-run() {
-  local name="$1" expect="$2" msg="$3" cfg="${4-$T/ja}" active="${5-false}" event="${6-Stop}"
-  local payload rc err got
-  if [ "$msg" = "-" ]; then
-    payload=$(jq -cn --arg e "$event" --argjson a "$active" '{hook_event_name:$e, stop_hook_active:$a}')
-  else
-    payload=$(jq -cn --arg e "$event" --argjson a "$active" --arg m "$msg" '{hook_event_name:$e, stop_hook_active:$a, last_assistant_message:$m}')
-  fi
+#   payload は harness と同じくパイプで渡す
+check() {
+  local name="$1" expect="$2" payload="$3" cfg="${4-$T/ja}"
+  local rc err got
   if [ "$cfg" = "@home" ]; then
-    err=$(env -u CLAUDE_CONFIG_DIR HOME="$T/home" bash "$HOOK" 2>&1 >/dev/null <<<"$payload")
+    err=$(printf '%s' "$payload" | env -u CLAUDE_CONFIG_DIR HOME="$T/home" bash "$HOOK" 2>&1 >/dev/null)
   else
-    err=$(CLAUDE_CONFIG_DIR="$cfg" bash "$HOOK" 2>&1 >/dev/null <<<"$payload")
+    err=$(printf '%s' "$payload" | CLAUDE_CONFIG_DIR="$cfg" bash "$HOOK" 2>&1 >/dev/null)
   fi
   rc=$?
   case "$rc" in
@@ -122,6 +116,19 @@ run() {
     echo "FAIL $name: expected=$expect got=$got stderr=$err"
     fail=$((fail + 1))
   fi
+}
+
+# run <name> <expect: pass|block> <message|-> [config-dir|@home] [stop_hook_active] [event]
+#   message に - を渡すと last_assistant_message を payload に入れない
+run() {
+  local name="$1" expect="$2" msg="$3" cfg="${4-$T/ja}" active="${5-false}" event="${6-Stop}"
+  local payload
+  if [ "$msg" = "-" ]; then
+    payload=$(jq -cn --arg e "$event" --argjson a "$active" '{hook_event_name:$e, stop_hook_active:$a}')
+  else
+    payload=$(jq -cn --arg e "$event" --argjson a "$active" --arg m "$msg" '{hook_event_name:$e, stop_hook_active:$a, last_assistant_message:$m}')
+  fi
+  check "$name" "$expect" "$payload" "$cfg"
 }
 
 run "英語の報告は止める" block "$EN_REPORT"
@@ -146,17 +153,8 @@ run "language が無ければ通す" pass "$EN_REPORT" "$T/nolang"
 run "settings が壊れていれば通す" pass "$EN_REPORT" "$T/broken"
 run "Stop 以外のイベントは通す" pass "$EN_REPORT" "$T/ja" false SubagentStop
 
-# 壊れた payload と、last_assistant_message が文字列でない payload
-for raw in '{"hook_event_name": "Stop", ' '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":["The review loop is done and nothing is pushed yet at all."]}'; do
-  CLAUDE_CONFIG_DIR="$T/ja" bash "$HOOK" >/dev/null 2>&1 <<<"$raw"
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    pass=$((pass + 1))
-  else
-    echo "FAIL 壊れた payload は通す: exit $rc ($raw)"
-    fail=$((fail + 1))
-  fi
-done
+check "壊れた payload は通す" pass '{"hook_event_name": "Stop", '
+check "last_assistant_message が文字列でなければ通す" pass '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":["The review loop is done and nothing is pushed yet at all."]}'
 
 total=$((pass + fail))
 echo "stop-language-gate: $pass passed, $fail failed ($total run)"
