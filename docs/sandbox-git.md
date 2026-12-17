@@ -60,12 +60,20 @@ untracked として残り、以後の `git checkout` / `git merge` が「上書�
 がある」と言って中断することがある。**古い commit のツリーへ checkout する作業自体を
 避ける** (新しいブランチを main から切って変更を載せ直す方が速い)。
 
-## `git init` は完走しない (回避策なし)
+## `git init` / `git clone` は作業ディレクトリの中では完走しない
 
-`git init -b main` は hooks の sample のコピーで `Operation not permitted` になり、
-`--template=<空ディレクトリ>` で hooks を避けても `.git/config` を書けずに止まる
-(2026-09-25 に実測)。新規 repo は `git init` だけ user に依頼する (fish 構文で提示)。
-以降の add / commit / push と `gh repo create --source=<path> --push` は通る。
+作業ディレクトリの中に `git init -b main` / `git clone` すると、hooks の sample のコピーで
+`Operation not permitted` (rc=128) になる。scratchpad の中なら両方とも通り、commit もできる
+(2026-12-17、CLI 2.1.347 で実測)。`--template=<空ディレクトリ>` で hooks を避けても
+`.git/config` を書けずに止まる (2026-09-25 に実測)。新規 repo を作業ディレクトリに作るときは、
+`git init` を user に依頼する (fish 構文で提示)。user が init した後の add / commit / push と
+`gh repo create --source=<path> --push` は通る (2026-09-25 に実測)。
+
+`sandbox.allowNewRepositories` (2.1.346 以降、user / managed のみ) は入れていない (#591)。
+入れると作業ディレクトリの中の新しいフォルダへの init と clone は通るが、作った repo の
+`.git/config` (冒頭の 1 と同じ) と hooks は書けず、`git remote add` が止まる (2026-12-17 に
+同じ版で実測)。`/new-project` の既存フォルダの分岐は init の後に `remote add` が要るので、
+agent が打てる形にならない。
 
 ## 既存ブランチ間の checkout で locked path が `M` で残る
 
