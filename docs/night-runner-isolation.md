@@ -347,6 +347,33 @@ App の token の発行・`gh` は時間帯の中でしか通らないので、`
 `launchd.log` で確かめる。止めるときは `launchctl bootout gui/(id -u)/local.dotfiles.night-run` の後に
 `launchctl disable gui/(id -u)/local.dotfiles.night-run` する。
 
+## 週間枠 (#561)
+
+**API キーは持たせず、サブスクの週間枠だけで動かす** (2026-12-17、user 判断)。「資格情報」の表は変わらない。
+#432 の「`--max-budget-usd` を持たない」もそのまま (サブスクだけで動かす前提が続くため)。
+
+- 上限: 週間枠で夜に使ってよい使用率 = 1 − R × (リセットまでの残り / 7 日)。R は日中用に残す割合で既定 0.5。
+  リセットが近づくほど上限が 1 に近づくので、リセット直前の夜は余りを使い切る。設定は `~/.config/night-run/budget`
+  (書式は `night-run/budget.example`。アカウントごとの値なので、repo ごとの `night.conf` には置かない)。判定は
+  `scripts/lib/night-budget.sh`
+- 着手の前: `night-run.sh` が中継の `--probe` で最小の `/v1/messages` を 1 回送り、応答のヘッダーから使用率と
+  リセット時刻を読む。使用率に 1 件の見込み (既定 5%) を足して上限に届くか、読めなければ、GitHub にも `srt` にも
+  触らずに exit 4 で止める。`night-batch.sh` は印を消して夜を終える (枠は repo をまたいで共有)。pending には登録しない
+  (issue の問題ではないので、`agent-failed` を付けずに次の夜にまた拾う)
+- 実行中: 中継が応答ごとに最新の値を書き、`night-run.sh` が 30 秒ごとに見張る。上限に届いたら `srt` を止め、何も
+  公開せずに exit 4。CLI の `rate_limit_event` は 1 回の実行で 1 回しか出ない (#568 の 7 回の `stream.jsonl`。assistant の
+  13〜45 回のメッセージに対して 1 回) ので、実行中の消費はこれでは追えない
+- 値の置き場は `~/.local/state/night-run/limits/<run の id>.json`。実行ディレクトリに置くと `srt` の中から読め、
+  「実機の確認手順」の 9 が未確認のうちは hard link で書き換えられる疑いが残るため、`allowRead` の外に置く
+- 1 件の見込みの根拠: #568 の試運転 (Claude Code 2.1.326、README の 2 行の置換、12〜38 turn) で、続けて走らせた回の
+  使用率は 16:40 → 16:54 で 0.03 → 0.04、07:11 → 07:32 で 0.07 → 0.07 (値は 0.01 刻み)。実際の issue はこれより
+  大きい (推測) ので、既定の 5% は余裕を見た値で、夜の結果 (`usage.tsv` と `limits/`) を見て直す
+- 使用率の元: `stream.jsonl` の `rate_limit_event` では `rate_limit_info.unifiedWindows.seven_day.{utilization,resetsAt}`
+  (2.1.326 で確認。`rate_limit_info` の直下には無く、`usage.tsv` はそれまで `seven_day=?` を書いていた)。中継が読む
+  ヘッダーは `anthropic-ratelimit-unified-7d-reset` (2.1.348 の本体に同じ文字列がある) と
+  `anthropic-ratelimit-unified-7d-utilization` (本体には `…-grace-7d-utilization` しか無く、名前は推定)。名前が違えば
+  probe が読めずに毎晩止まる (動かさない側に倒れる) ので、運用の前に「実機の確認手順」の 10 で確かめる
+
 ## 実機の確認手順
 
 user のシェルで、ランナーと同じ `srt` の設定を使って打つ。設定は
@@ -374,6 +401,9 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
    できた hard link へ追記するかのどちらかが `Operation not permitted` になること。対照として、`clone/` の中のファイルへの
    hard link には追記できること。追記できた場合は、`base.bundle` は SHA の照合で止まるが、`allowRead` にある
    実行ディレクトリの外 (`{DOTFILES}/claude` など) も同じ手で書けるとみて扱う
+10. (`srt` の外で) `security find-generic-password -s night-run.claude-oauth-token -w | node scripts/lib/night-run-relay.mjs --probe <file>`
+    が exit 0 になり、`<file>` に 0〜1 の `utilization` と unix 秒の `reset` の JSON が 1 行あること。`reset` は
+    `/usage` のリセット時刻と、`utilization` は `/usage` の週間の割合と合うこと (「週間枠」の前提)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
 ランナーの実際の `allowRead` での 1〜9 はまだ通していない。

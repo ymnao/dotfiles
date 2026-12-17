@@ -13,7 +13,8 @@ set -euo pipefail
 #   5. 印: GitHub に書き込まない。着手時に wip/ に印を置き、終了後に消す。残った印は、結果が無ければ
 #      途中で終わったとして pending に登録する。token は repo ごとに発行し、寿命の前に取り直す
 #   6. 後始末: 死んだ回の work/ を runs/ へ移して clone などを消す。生きている回は残す
-#   7. night-run.sh が exit 1 なら印を消し、exit 3 なら印を残して、夜を打ち切る
+#   7. night-run.sh が exit 1 なら印を消し、exit 3 なら印を残して、夜を打ち切る。exit 4 (週間枠の上限) なら
+#      印を消し、失敗にせずに夜を終える
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -644,6 +645,16 @@ run_batch STUB_RUN_RC=3
 check "run-mark-fail: exit 1" eq "$RC" 1
 check "run-mark-fail: 印を残す (次の晩に途中で終わった回として登録する)" test -f "$ST/wip/ymnao__example-5"
 check "run-mark-fail: 次の repo へ進まない" not gh_called "ymnao/second"
+
+new_case run-budget
+printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
+add_issue 5 OWNER 'docs/**'
+run_batch STUB_RUN_RC=4
+check "run-budget: exit 0 (週間枠の上限は失敗ではない)" eq "$RC" 0
+check "run-budget: 印を消す (次の晩にまた拾う)" absent "$ST/wip/ymnao__example-5"
+check "run-budget: 止めた理由を登録しない" eq "$(pending_kind 5)" ""
+check "run-budget: 枠は共有なので次の repo へ進まない" not gh_called "ymnao/second"
+check "run-budget: ログに週間枠と書く" contains "週間枠の上限" "$LOGF"
 
 new_case stdin
 printf 'ymnao/example\nymnao/second\n' > "$C/home/.config/night-run/repos"
