@@ -21,7 +21,8 @@
 # - 印: 着手時に wip/ に印を置き、night-run.sh の後で消す。night-run.sh が結果を pending に登録できなかった
 #   (exit 3) 回は印を残して夜を打ち切り、次の晩に「途中で終わった」として pending に登録する。登録できるまで印を
 #   残し、その issue は拾わない (拾うと、結果を置けないまま同じ issue を毎晩やり直す)。
-#   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)
+#   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)。
+#   週間枠の上限 (exit 4) の回も印を消すが、失敗にはせずに夜を終える (#561)
 # - repo ごとの設定: 対象 repo の .claude/night.conf (書式は night-run/night.conf.example)
 #
 # 選定 (repo ごと、番号の小さい順):
@@ -36,7 +37,7 @@
 #   - grill のブロックの指紋が、書き込み権限のある人の最新の指紋コメントと一致する。一致しなければ着手せず
 #     止めた理由を pending に登録する
 #
-# exit: 0 = 1 晩を終えた (時間帯の外・ロック中を含む) / 1 = 起動できなかった、または night-run.sh の
+# exit: 0 = 1 晩を終えた (時間帯の外・ロック中・週間枠の上限を含む) / 1 = 起動できなかった、または night-run.sh の
 #       exit 1 か 3 で夜を打ち切った
 #
 # 依存: bash 3.2+ / jq / gh / node / security (macOS) と、night-run.sh の依存
@@ -301,7 +302,8 @@ pick_issue() {
   done < "$tmp/cands.jsonl"
 }
 
-# 返り値: 0 = この repo を終えた / 2 = night-run.sh の exit 1 か 3 で夜を打ち切る / 3 = 時間帯を過ぎたので夜を終える
+# 返り値: 0 = この repo を終えた / 2 = night-run.sh の exit 1 か 3 で夜を打ち切る / 3 = 時間帯を過ぎたか、
+# 週間枠の上限 (night-run.sh の exit 4) なので夜を終える
 process_repo() {
   local repo="$1" n rc count processed=0 owner_type w wrepo wissue wip
   if ! use_token "$repo"; then
@@ -406,6 +408,12 @@ process_repo() {
         # 0 は PR の候補、2 は止めた理由を night-run.sh が pending に登録した
         rm -f "$wip"
         log "$repo#$n: night-run.sh exit $rc"
+        ;;
+      4)
+        # 週間枠の上限 (#561)。枠は repo をまたいで共有なので、印を消して夜を終える (issue は次の夜にまた拾う)
+        rm -f "$wip"
+        log "$repo#$n: night-run.sh exit 4 (週間枠の上限で、着手しなかったか途中で止めた)。今夜は終える"
+        return 3
         ;;
       3)
         # 走った後に pending へ登録できなかった。印を残し、次の晩に途中で終わった回として登録する。

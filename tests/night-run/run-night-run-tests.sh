@@ -20,6 +20,8 @@ set -euo pipefail
 #      走った後に登録できなければ exit 3
 #   7. 中には外で取った default branch の bundle だけを渡す。default branch が submodule・LFS を使うか git fsck で
 #      弾かれるなら、srt を起動せずに止めた理由を登録して exit 2。中が返した commit も fsck を通してから取り込む
+#   8. 週間枠 (#561): 着手の前の probe で、見込みを足すと上限に届くなら exit 4、使用率を読めなければ exit 1。どちらも GitHub にも srt にも触らず何も残さない。上限は日中用に残す割合とリセットまでの残りで決まる。実行中に中継の書いた
+#      使用率が上限に届いたら止め、pending に登録せずに exit 4。usage.tsv の使用率は中継が最後に書いた値
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -151,8 +153,29 @@ EOF
 # Why not $STUB/node: $STUB は PATH の先頭なので、#!/usr/bin/env node の本物の secretlint までこれで動く
 RELAY_STUB="$WORKDIR/relay-stub/node"
 mkdir -p "$WORKDIR/relay-stub"
+# --probe <file>: stdin を控え、STUB_PROBE で週間枠の値を書く (low = 使用率 0.1 でリセットまで 7 日、
+# high = 0.47 で 7 日、eve = 0.9 で 1 時間、bad = 形の違う JSON、fail = 書かずに exit 1)。
+# --limits <file>: STUB_LIMITS_LATER=high なら、1 秒後に実行中の使用率を 0.6 (リセットまで 7 日) にする
 cat > "$RELAY_STUB" <<'EOF'
 #!/usr/bin/env bash
+now="$(/bin/date +%s)"
+week=$((now + 604800))
+if [ "${2:-}" = --probe ]; then
+  cat > "$STUB_LOG/relay-probe-stdin"
+  printf '%s\n' "$@" > "$STUB_LOG/relay-probe-args"
+  case "${STUB_PROBE:-low}" in
+    low) printf '{"utilization":0.1,"reset":%s}\n' "$week" > "$3" ;;
+    high) printf '{"utilization":0.47,"reset":%s}\n' "$week" > "$3" ;;
+    eve) printf '{"utilization":0.9,"reset":%s}\n' "$((now + 3600))" > "$3" ;;
+    bad) printf '{"utilization":"0.1"}\n' > "$3" ;;
+    *) echo "probe: POST /v1/messages (probe) 401" >&2; exit 1 ;;
+  esac
+  exit 0
+fi
+printf '%s\n' "$@" > "$STUB_LOG/relay-args"
+if [ "${STUB_LIMITS_LATER:-}" = high ]; then
+  (sleep 1; printf '{"utilization":0.6,"reset":%s}\n' "$week" > "$3") &
+fi
 cat > "$STUB_LOG/relay-stdin"
 printf '%s\n' "$1" > "$STUB_LOG/relay-script"
 printf '%s\n' "$$" > "$STUB_LOG/relay-pid"
@@ -497,6 +520,18 @@ check "pr: 中の claude の token は night-run の偽物の形" test "${fake#s
 check "pr: 中継には本物の token を stdin で渡す" eq "$(sed -n 1p "$C/log/relay-stdin")" claude-tok
 check "pr: 中継の 2 行目は中に渡した偽の token" eq "$(sed -n 2p "$C/log/relay-stdin")" "$fake"
 check "pr: 中継は scripts/lib/night-run-relay.mjs" eq "$(cat "$C/log/relay-script")" "$REPO_ROOT/scripts/lib/night-run-relay.mjs"
+# 週間枠の値は srt の中から読めない ~ の下 (実行ディレクトリの外) に置く
+LIMITS="${RUN%/runs/*}/limits/${RUN##*/}.json"
+check "pr: 中継は limits/<run の id>.json に週間枠を書く" \
+  eq "$(sed -n 2,3p "$C/log/relay-args" | tr '\n' ' ')" "--limits $LIMITS "
+check "pr: probe には本物の token だけを stdin で渡す" eq "$(cat "$C/log/relay-probe-stdin")" claude-tok
+check "pr: probe も同じファイルに書く" eq "$(sed -n 2,3p "$C/log/relay-probe-args" | tr '\n' ' ')" "--probe $LIMITS "
+# 中継に実際に渡したパスで見る (上の LIMITS はこのテストが組み立てた期待値なので、照合に使うと必ず通る)
+check "pr: 週間枠の値は srt の allowRead に無い" \
+  jq_ok --arg l "$(sed -n 3p "$C/log/relay-args")" \
+  --arg home "$C/home" \
+  '$l != "" and ([.filesystem.allowRead[] | sub("^~"; $home) | select(. as $p | $l | startswith($p))] | length == 0)' \
+  "$C/log/srt-settings.json"
 for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY= "CLAUDE_CONFIG_DIR=$WORK/config" \
   GIT_TERMINAL_PROMPT=0 "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "NR_OUT=$WORK/out" NR_DEFAULT_BRANCH=main \
   "INTEGRITY_HOME=$WORK/no-home"; do
@@ -584,7 +619,7 @@ check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$RUN/pr-
 check "pr: 公開前に secretlint に掛ける" contains "pr-body.md" "$C/log/secretlint.log"
 check "pr: 外の gh はすべて repo を名指しする" eq "$(grep -v -- "ymnao/example" "$C/log/gh.log" || true)" ""
 check "pr: 外の gh はすべて App の token を使う" not grep -vqx "$GH_TOK" "$C/log/gh-token.log"
-for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=five_hour=0.1,seven_day=0.42 12=; do
+for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=seven_day=0.1 12=; do
   check "pr: usage.tsv の ${kv%%=*} 列目が ${kv#*=}" eq "$(col "${kv%%=*}")" "${kv#*=}"
 done
 check "pr: usage.tsv の見出しは 13 列" \
@@ -787,11 +822,65 @@ check "timeout: claude のプロセスまで止める" not alive "$(cat "$C/log/
 check "timeout: claude の子プロセスまで止める" not alive "$(cat "$C/log/child-pid")"
 check "timeout: usage.tsv の outcome" eq "$(col 4)" runner-failed
 check "timeout: result が無い subtype" eq "$(col 6)" none
-check "timeout: result が無くても使用率を書く" eq "$(col 11)" "five_hour=0.1,seven_day=0.42"
+check "timeout: result が無くても使用率を書く (中継の値)" eq "$(col 11)" "seven_day=0.1"
 for d in clone tmp config out; do
   check "timeout: $d/ を消す" absent "$RUN/$d"
 done
 check "timeout: transcript を写す" eq "$(cat "$RUN/transcript/-Users-p/s.jsonl")" transcript
+
+# --- 週間枠 (#561): 上限 = 1 − 日中用に残す割合 × (リセットまでの残り / 7 日) ---
+# 着手の前に止める回は、GitHub にも srt にも触らず (App の token も発行しない)、pending にも実行ディレクトリにも
+# 何も残さない。上限に届いたら exit 4、読めなければ (故障なので) exit 1
+budget_untouched() {
+  absent "$C/log/srt-env" && absent "$C/log/gh.log" && absent "$C/log/token-args" && absent "$PEND" && [ -z "$RUN" ] \
+    && [ -z "$(find "$C/home/.local/state/night-run/work" -mindepth 1 -maxdepth 1 2>/dev/null)" ]
+}
+for kind in fail bad; do
+  run_case "budget-$kind" STUB_PROBE="$kind"
+  check "budget-$kind: exit 1" eq "$RC" 1
+  check "budget-$kind: 何もせずに止める" budget_untouched
+done
+check "budget-bad: 読めない理由に形の違い" contains "形が違う" "$C/err"
+check "budget-fail: 読めない理由に probe の stderr" contains "probe) 401" "$WORKDIR/case-budget-fail/err"
+run_case budget-high STUB_PROBE=high
+check "budget-high: exit 4" eq "$RC" 4
+check "budget-high: 何もせずに止める" budget_untouched
+check "budget-high: 使用率 47% + 見込み 5% は上限 50% に届く" contains "使用率 47% / 上限 50%" "$C/err"
+
+printf 'NIGHT_ISSUE_MARGIN_PCT=0\n' > "$WORKDIR/budget-margin0"
+run_case budget-margin0 STUB_PROBE=high NIGHT_BUDGET_FILE="$WORKDIR/budget-margin0"
+check "budget-margin0: 見込みが 0 なら 47% は 50% を下回るので着手する" eq "$RC" 0
+check "budget-margin0: PR の候補を登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
+
+printf 'NIGHT_DAY_RESERVE_PCT=60\n' > "$WORKDIR/budget-reserve60"
+run_case budget-reserve60 STUB_PROBE=high NIGHT_BUDGET_FILE="$WORKDIR/budget-reserve60"
+check "budget-reserve60: 割合の設定を読む (上限 40%)" contains "使用率 47% / 上限 40%" "$C/err"
+check "budget-reserve60: exit 4" eq "$RC" 4
+
+run_case budget-eve STUB_PROBE=eve
+check "budget-eve: リセットの 1 時間前は上限が 99% まで上がり、90% でも着手する" eq "$RC" 0
+check "budget-eve: 上限の表示" contains "使用率 90% / 上限 99%" "$C/err"
+
+printf 'NIGHT_DAY_RESERVE_PCT=50%%\n' > "$WORKDIR/budget-invalid"
+run_case budget-invalid NIGHT_BUDGET_FILE="$WORKDIR/budget-invalid"
+check "budget-invalid: 設定が不正なら exit 1" eq "$RC" 1
+check "budget-invalid: probe も srt も起動しない" absent "$C/log/relay-probe-args"
+
+start=$(date +%s)
+run_case budget-midrun STUB_CLAUDE=hang STUB_LIMITS_LATER=high NIGHT_RUN_BUDGET_POLL_SEC=1 \
+  NIGHT_RUN_KILL_GRACE_SEC=1 NIGHT_RUN_TIMEOUT_SEC=120
+check "budget-midrun: 実行中に上限 (50%) に届いたら時間の上限を待たずに止める" test $(( $(date +%s) - start )) -lt 30
+check "budget-midrun: exit 4" eq "$RC" 4
+check "budget-midrun: 何も公開しない" wrote_nothing
+check "budget-midrun: pending に登録しない (agent-failed を付けない)" absent "$PEND"
+check "budget-midrun: claude は起動していた" test -s "$C/log/claude-pid"
+check "budget-midrun: claude のプロセスまで止める" not alive "$(cat "$C/log/claude-pid")"
+check "budget-midrun: usage.tsv の outcome" eq "$(col 4)" over-budget
+check "budget-midrun: 時間の上限で止めた扱いにしない" absent "$RUN/timed-out"
+check "budget-midrun: usage.tsv の使用率は中継が最後に書いた値" eq "$(col 11)" "seven_day=0.6"
+for d in clone tmp config out; do
+  check "budget-midrun: $d/ を消す" absent "$RUN/$d"
+done
 
 C="$WORKDIR/case-signal"
 mkdir -p "$C/home/.claude-night" "$C/log"

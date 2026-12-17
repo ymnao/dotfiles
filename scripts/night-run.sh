@@ -29,11 +29,15 @@
 #   (消せないものが残ったら、最後に実行ディレクトリを chmod 000 にする)
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
+# - 週間枠 (#561): 着手の前に中継の probe で週間の使用率を読み、使用率と 1 件の見込みの消費の和が上限
+#   (scripts/lib/night-budget.sh) に届けば何もせずに exit 4、読めなければ何もせずに exit 1。実行中も中継が書く最新の使用率を
+#   見張り、上限に届いたら srt を止めて exit 4 (srt が先に自分で終わっていれば、その結果を採る)。どちらも pending に登録しない (issue の問題ではないので、
+#   agent-failed を付けずに次の夜にまた拾う)。割合の設定は ~/.config/night-run/budget (書式は night-run/budget.example)
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
 #   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は無い)
 #
 # exit: 0 = PR の候補を pending に登録した / 2 = 止めた理由を pending に登録した / 1 = 起動できなかった (stderr を見る) /
-#       3 = 走ったが、pending に登録できなかった
+#       3 = 走ったが、pending に登録できなかった / 4 = 週間枠の上限で、着手しなかったか途中で止めた (何も登録しない)
 #
 # 依存: bash 3.2+ / jq / gh / git / node / security (macOS) / claude-night/ に pnpm install した srt /
 #       dotfiles に pnpm install した secretlint
@@ -58,6 +62,9 @@ TIMEOUT_MIN="${NIGHT_ISSUE_TIMEOUT_MIN:-120}"
 # NIGHT_RUN_TIMEOUT_SEC / NIGHT_RUN_KILL_GRACE_SEC はテストが秒単位で止めるためのもの
 TIMEOUT_SEC="${NIGHT_RUN_TIMEOUT_SEC:-}"
 KILL_GRACE_SEC="${NIGHT_RUN_KILL_GRACE_SEC:-30}"
+BUDGET_FILE="${NIGHT_BUDGET_FILE:-$HOME/.config/night-run/budget}"
+# 実行中に週間枠を見る間隔 (秒)。NIGHT_RUN_BUDGET_POLL_SEC はテストが短くするためのもの
+BUDGET_POLL_SEC="${NIGHT_RUN_BUDGET_POLL_SEC:-30}"
 
 die() {
   printf 'night-run: %s\n' "$*" >&2
@@ -66,6 +73,8 @@ die() {
 
 # shellcheck source=scripts/lib/night-common.sh
 . "$SCRIPT_DIR/lib/night-common.sh"
+# shellcheck source=scripts/lib/night-budget.sh
+. "$SCRIPT_DIR/lib/night-budget.sh"
 
 valid_args() {
   local LC_ALL=C
@@ -107,11 +116,15 @@ repo="$1"
 issue="$2"
 valid_args "$repo" "$issue" || die "owner/name と issue 番号の形で渡す: $repo $issue"
 # Why not 検査の前に $((TIMEOUT_MIN * 60)): 算術式は a[$(cmd)] の形の値でコマンドを実行する
-[[ "$MAX_TURNS" =~ ^[0-9]+$ && "$TIMEOUT_MIN" =~ ^[0-9]+$ && "$KILL_GRACE_SEC" =~ ^[0-9]+$ ]] \
-  || die "NIGHT_MAX_TURNS / NIGHT_ISSUE_TIMEOUT_MIN は整数で渡す"
+[[ "$MAX_TURNS" =~ ^[0-9]+$ && "$TIMEOUT_MIN" =~ ^[0-9]+$ && "$KILL_GRACE_SEC" =~ ^[0-9]+$ \
+  && "$BUDGET_POLL_SEC" =~ ^[1-9][0-9]*$ ]] \
+  || die "NIGHT_MAX_TURNS / NIGHT_ISSUE_TIMEOUT_MIN は整数で、NIGHT_RUN_BUDGET_POLL_SEC は 1 以上の整数で渡す"
 TIMEOUT_SEC="${TIMEOUT_SEC:-$((10#$TIMEOUT_MIN * 60))}"
 [[ "$TIMEOUT_SEC" =~ ^[0-9]+$ ]] || die "NIGHT_RUN_TIMEOUT_SEC は整数で渡す"
 command -v jq >/dev/null || die "jq が無い"
+budget="$(nb_parse_budget "$BUDGET_FILE")" || die "週間枠の設定を読めない: $BUDGET_FILE"
+reserve_pct="${budget% *}"
+margin_pct="${budget#* }"
 
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 run_id="${repo/\//__}-${issue}-${stamp}"
@@ -166,6 +179,28 @@ valid_token() {
   [[ "$1" =~ ^[A-Za-z0-9_-]+$ ]]
 }
 valid_token "$claude_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
+
+# 週間枠: GitHub に触る前に使用率を読む。止めるときは srt の前なので、実行ディレクトリには runner.pid と
+# 空のディレクトリしか無い。値は srt の中から読めない場所 (~ の下で allowRead の外) に置く (実行ディレクトリだと、
+# 中から hard link で書き換えられる疑いが残る)。実行の後も、その回の最後の使用率の記録として残す
+limits="$STATE_DIR/limits/$run_id.json"
+mkdir -p "$STATE_DIR/limits"
+# budget_stop <exit code> <理由>: 上限に届いたら 4 (想定内。night-batch.sh は夜を終える)、読めなければ 1 (token の
+# 失効などの故障。night-batch.sh は起動できなかったとして夜を打ち切り、exit 1 で知らせる)
+budget_stop() {
+  printf 'night-run: %s。何もせずに止める\n' "$2" >&2
+  rm -rf "$run"
+  exit "$1"
+}
+printf '%s\n' "$claude_token" | "$node_bin" "$RELAY" --probe "$limits" \
+  || budget_stop 1 "週間枠の使用率を読めない (中継の probe が失敗した)"
+budget_rc=0
+budget_msg="$(nb_check "$limits" "$(date +%s)" "$reserve_pct" "$margin_pct")" || budget_rc=$?
+case "$budget_rc" in
+  0) printf 'night-run: 週間枠の%s。着手する\n' "$budget_msg" >&2 ;;
+  1) budget_stop 4 "週間枠の${budget_msg}で、1 件の見込み (${margin_pct}%) を足すと上限に届く" ;;
+  *) budget_stop 1 "週間枠の使用率を読めない ($limits の形が違う)" ;;
+esac
 # 読み取り専用。srt の中には渡さず、issue を読むのと公開前の照合にだけ使う
 issued="$(nc_issue_token "$repo")" || die "GitHub App の token を発行できない"
 # Why not read <<<: here-string は一時ファイルを経由する (nc_issue_token と同じ)
@@ -338,13 +373,18 @@ finish() {
   if [[ ! -e "$usage" ]]; then
     printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
   fi
+  # rate_limits の列は、中継が最後に読んだ週間枠の使用率 (#561)。
+  # Why not CLI の rate_limit_event: 1 回の実行で 1 回しか出ず、実行の終わりの値にならない
+  local rate_limits
+  rate_limits="$(jq -r '"seven_day=\(.utilization)"' "$limits" 2>/dev/null)" || rate_limits=""
   # pr_url の列は、公開を朝に移した (#567) ので空のまま。列の位置は前の行とそろえて残す
   jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
-    --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" \
-    '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, "", $run] | map(tostring) | @tsv' \
+    --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" --arg rl "$rate_limits" \
+    '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, $rl, "", $run] | map(tostring) | @tsv' \
     <<<"$1" >> "$usage"
   printf 'night-run: %s#%s → %s (run: %s)\n' "$repo" "$issue" "$outcome" "$run_id"
   [[ "$status" == 0 ]] || exit 3
+  [[ "$outcome" != over-budget ]] || exit 4
   [[ "$outcome" == "pr" ]] || exit 2
   exit 0
 }
@@ -399,7 +439,7 @@ fi
 if [[ -n "$pre_reason" ]]; then
   finalize
   add_failure "${pre_reason}。何もしていない"
-  finish '{"rate_limits": ""}'
+  finish '{}'
 fi
 # HEAD を含まない bundle から clone すると checkout されない (remote HEAD refers to nonexistent ref。git 2.56.1 で実測)。
 { pre_git update-ref "refs/heads/$default_branch" "$base_sha" \
@@ -411,7 +451,8 @@ rm -rf "$pre" || die "default branch を取った bare repo を消せない"
 # token は stdin で渡す (引数と環境変数は同じ user の他のプロセスから読める)
 # Why not tr < /dev/urandom | head: pipefail の下では tr が SIGPIPE で終わり、代入ごと失敗する
 fake_token="sk-ant-oat01-night-run-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-printf '%s\n%s\n' "$claude_token" "$fake_token" | "$node_bin" "$RELAY" > "$run/relay-port" 2> "$run/relay.log" &
+printf '%s\n%s\n' "$claude_token" "$fake_token" | "$node_bin" "$RELAY" --limits "$limits" \
+  > "$run/relay-port" 2> "$run/relay.log" &
 relay_pid=$!
 relay_port=""
 for _ in $(seq 1 50); do
@@ -445,42 +486,63 @@ env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="$
   "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \
   < /dev/null > "$run/stream.jsonl" 2> "$run/stderr.log" &
 srt_pid=$!
+# srt のプロセスグループに TERM、猶予の後に KILL を送る。グループがもう無ければ 1
+stop_srt() {
+  kill -TERM -- "-$srt_pid" 2>/dev/null || return 1
+  sleep "$KILL_GRACE_SEC"
+  kill -KILL -- "-$srt_pid" 2>/dev/null || true
+}
 (
   sleep "$TIMEOUT_SEC"
   : > "$run/timed-out"
-  kill -TERM -- "-$srt_pid" 2>/dev/null || exit 0
-  sleep "$KILL_GRACE_SEC"
-  kill -KILL -- "-$srt_pid" 2>/dev/null || true
+  stop_srt
 ) &
 watch_pid=$!
+# 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)。
+# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。そのときは片付ける者が
+# 居なくなるので、srt と中継と時間の見張りを止めて抜ける (親が生きていれば、srt の後で親がこの見張りを止める)
+(
+  while sleep "$BUDGET_POLL_SEC"; do
+    if ! kill -0 "$$" 2>/dev/null; then
+      stop_srt
+      kill "$relay_pid" 2>/dev/null
+      kill -- "-$watch_pid" 2>/dev/null
+      exit 0
+    fi
+    ! nb_check "$limits" "$(date +%s)" "$reserve_pct" 0 > /dev/null || continue
+    # srt が自分で終わっていた回は、印を書かずに結果を採る。
+    # Why not 親が rc で見分ける: srt 0.0.83 は中のコマンドが TERM で死ぬと exit 0 で終わり、止めた回と区別できない
+    kill -0 "$srt_pid" 2>/dev/null || exit 0
+    : > "$run/over-budget"
+    stop_srt
+    exit 0
+  done
+) &
+budget_pid=$!
 on_signal() {
   set +e
-  kill -TERM -- "-$srt_pid" 2>/dev/null
-  sleep "$KILL_GRACE_SEC"
-  kill -KILL -- "-$srt_pid" 2>/dev/null
-  kill -- "-$watch_pid" 2>/dev/null
+  stop_srt
+  kill -- "-$watch_pid" "-$budget_pid" 2>/dev/null
   exit 1
 }
 trap on_signal INT TERM
 rc=0
 wait "$srt_pid" || rc=$?
-kill -- "-$watch_pid" 2>/dev/null || true
-wait "$watch_pid" 2>/dev/null || true
+kill -- "-$watch_pid" "-$budget_pid" 2>/dev/null || true
+wait "$watch_pid" "$budget_pid" 2>/dev/null || true
 # srt が先に終わっても、グループに残ったプロセスが clone に書き続けないようにする
 kill -KILL -- "-$srt_pid" 2>/dev/null || true
 trap - INT TERM
 set +m
 timed_out=0
 [[ ! -e "$run/timed-out" ]] || timed_out=1
+over_budget=0
+[[ ! -e "$run/over-budget" ]] || over_budget=1
 finalize
 
-# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
-# 最後の result に、rate_limit_event の種類ごとの最後の使用率を .rate_limits として足した 1 行にする
-result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .type == "rate_limit_event")]
-  | (map(select(.type == "result")) | last // {})
-    + {rate_limits: (map(select(.type == "rate_limit_event") | .rate_limit_info | objects) | group_by(.rateLimitType)
-      | map(last | "\(.rateLimitType // "?")=\(.utilization // "?")") | join(","))}' "$run/stream.jsonl")" \
-  || result='{"rate_limits": ""}'
+# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読み、最後の result の 1 行にする
+result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result")] | last // {}' "$run/stream.jsonl")" \
+  || result='{}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 # subtype は中の出力から来て理由のコメントに入るので、決まった形のものだけを使う
 valid_subtype() {
@@ -599,7 +661,9 @@ prepare_pr() {
 
 reason=""
 comment_extra=""
-if [[ "$timed_out" == 1 ]]; then
+if [[ "$over_budget" == 1 ]]; then
+  outcome="over-budget"
+elif [[ "$timed_out" == 1 ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"
 elif [[ "$subtype" == "error_max_turns" ]]; then
   reason="turn の上限 (${MAX_TURNS}) に達した。何も公開していない"
@@ -629,7 +693,9 @@ else
   reason="PR の材料 (bundle と題と本文) も、/dev が止めた理由も無いまま終わった (終了コード ${rc}、result の subtype ${subtype})"
 fi
 
-if [[ -n "$reason" ]]; then
+if [[ "$outcome" == over-budget ]]; then
+  printf 'night-run: 週間枠の上限に届いたので止めた。何も公開せず、pending にも登録しない\n' >&2
+elif [[ -n "$reason" ]]; then
   add_failure "$reason"
 elif [[ -n "$comment_extra" ]]; then
   nc_add_failed "$repo" "$issue" "$comment_extra" || status=1
