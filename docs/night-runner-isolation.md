@@ -368,9 +368,9 @@ App の token の発行・`gh` は時間帯の中でしか通らないので、`
 - 1 件の見込みの根拠: #568 の試運転 (Claude Code 2.1.326、README の 2 行の置換、12〜38 turn) で、続けて走らせた回の
   使用率は 16:40 → 16:54 で 0.03 → 0.04、07:11 → 07:32 で 0.07 → 0.07 (値は 0.01 刻み)。実際の issue はこれより
   大きい (推測) ので、既定の 5% は余裕を見た値で、夜の結果 (`usage.tsv` と `limits/`) を見て直す
-- 使用率の元: `stream.jsonl` の `rate_limit_event` では `rate_limit_info.unifiedWindows.seven_day.{utilization,resetsAt}`
-  (2.1.326 で確認。`rate_limit_info` の直下には無く、`usage.tsv` はそれまで `seven_day=?` を書いていた)。中継が読む
-  ヘッダーは `anthropic-ratelimit-unified-7d-reset` (2.1.348 の本体に同じ文字列がある) と
+- 使用率の元: `usage.tsv` の `rate_limits` の列も、中継が最後に書いた値にする。それまでは CLI の `rate_limit_event` の
+  `rate_limit_info` の直下を読んでおり、値は `unifiedWindows.seven_day.{utilization,resetsAt}` にある (2.1.326 で確認) ので
+  常に `seven_day=?` だった。中継が読むヘッダーは `anthropic-ratelimit-unified-7d-reset` (2.1.348 の本体に同じ文字列がある) と
   `anthropic-ratelimit-unified-7d-utilization` (本体には `…-grace-7d-utilization` しか無く、名前は推定)。名前が違えば
   probe が読めずに毎晩止まる (動かさない側に倒れる) ので、運用の前に「実機の確認手順」の 10 で確かめる
 

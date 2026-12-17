@@ -22,7 +22,7 @@ set -euo pipefail
 #      弾かれるなら、srt を起動せずに止めた理由を登録して exit 2。中が返した commit も fsck を通してから取り込む
 #   8. 週間枠 (#561): 着手の前の probe で使用率を読めないか、見込みを足すと上限に届くなら、GitHub にも srt にも
 #      触らず何も残さずに exit 4。上限は日中用に残す割合とリセットまでの残りで決まる。実行中に中継の書いた
-#      使用率が上限に届いたら止め、pending に登録せずに exit 4。usage.tsv の使用率は unifiedWindows から読む
+#      使用率が上限に届いたら止め、pending に登録せずに exit 4。usage.tsv の使用率は中継が最後に書いた値
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
@@ -223,12 +223,11 @@ if [ "${STUB_CLAUDE:-}" = undeletable ]; then
     && chmod +a 'everyone deny delete,delete_child,list,search' "$TMPDIR/acl" \
     && chmod +a 'everyone deny readattr' "$CLAUDE_CONFIG_DIR" && : > "$STUB_LOG/undeletable-ready"
 fi
-# 使用率は unifiedWindows.<枠>.utilization にあり、rate_limit_info の直下の utilization は読まない (CLI 2.1.326 の形)
-printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.9,"unifiedWindows":{"seven_day":{"utilization":0.4,"resetsAt":1796202000}}}}\n'
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.4}}\n'
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.1}}\n'
 printf '{"type":"rate_limit_event","rate_limit_info":"unexpected"}\n'
 printf 'not json\n'
-printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","unifiedWindows":{"five_hour":{"utilization":0.1},"seven_day":{"utilization":0.42,"resetsAt":1796202000}}}}\n'
-printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day"}}\n'
+printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day","utilization":0.42}}\n'
 commit() {
   printf '%s\n' "$1" > change.txt
   git add change.txt >&2 && git commit -q -m "${2:-feat: change}" >&2
@@ -619,7 +618,7 @@ check "pr: PR の本文に Closes #42 を足す" has_line "Closes #42" "$RUN/pr-
 check "pr: 公開前に secretlint に掛ける" contains "pr-body.md" "$C/log/secretlint.log"
 check "pr: 外の gh はすべて repo を名指しする" eq "$(grep -v -- "ymnao/example" "$C/log/gh.log" || true)" ""
 check "pr: 外の gh はすべて App の token を使う" not grep -vqx "$GH_TOK" "$C/log/gh-token.log"
-for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=five_hour=0.1,seven_day=0.42 12=; do
+for kv in 4=pr 6=success 7=12 8=3456 9=1.25 11=seven_day=0.1 12=; do
   check "pr: usage.tsv の ${kv%%=*} 列目が ${kv#*=}" eq "$(col "${kv%%=*}")" "${kv#*=}"
 done
 check "pr: usage.tsv の見出しは 13 列" \
@@ -822,7 +821,7 @@ check "timeout: claude のプロセスまで止める" not alive "$(cat "$C/log/
 check "timeout: claude の子プロセスまで止める" not alive "$(cat "$C/log/child-pid")"
 check "timeout: usage.tsv の outcome" eq "$(col 4)" runner-failed
 check "timeout: result が無い subtype" eq "$(col 6)" none
-check "timeout: result が無くても使用率を書く" eq "$(col 11)" "five_hour=0.1,seven_day=0.42"
+check "timeout: result が無くても使用率を書く (中継の値)" eq "$(col 11)" "seven_day=0.1"
 for d in clone tmp config out; do
   check "timeout: $d/ を消す" absent "$RUN/$d"
 done
@@ -848,8 +847,9 @@ check "budget-margin0: 見込みが 0 なら 47% は 50% を下回るので着�
 check "budget-margin0: PR の候補を登録する" eq "$(cat "$PEND/kind" 2>/dev/null)" pr
 
 printf 'NIGHT_DAY_RESERVE_PCT=60\n' > "$WORKDIR/budget-reserve60"
-run_case budget-reserve60 STUB_PROBE=low NIGHT_BUDGET_FILE="$WORKDIR/budget-reserve60"
-check "budget-reserve60: 割合の設定を読む (上限 40%)" contains "使用率 10% / 上限 40%" "$C/err"
+run_case budget-reserve60 STUB_PROBE=high NIGHT_BUDGET_FILE="$WORKDIR/budget-reserve60"
+check "budget-reserve60: 割合の設定を読む (上限 40%)" contains "使用率 47% / 上限 40%" "$C/err"
+check "budget-reserve60: exit 4" eq "$RC" 4
 
 run_case budget-eve STUB_PROBE=eve
 check "budget-eve: リセットの 1 時間前は上限が 99% まで上がり、90% でも着手する" eq "$RC" 0
@@ -870,6 +870,7 @@ check "budget-midrun: pending に登録しない (agent-failed を付けない)"
 check "budget-midrun: claude のプロセスまで止める" not alive "$(cat "$C/log/claude-pid")"
 check "budget-midrun: usage.tsv の outcome" eq "$(col 4)" over-budget
 check "budget-midrun: 時間の上限で止めた扱いにしない" absent "$RUN/timed-out"
+check "budget-midrun: usage.tsv の使用率は中継が最後に書いた値" eq "$(col 11)" "seven_day=0.6"
 for d in clone tmp config out; do
   check "budget-midrun: $d/ を消す" absent "$RUN/$d"
 done

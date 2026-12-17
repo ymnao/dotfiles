@@ -190,8 +190,8 @@ budget_stop() {
   rm -rf "$run"
   exit 4
 }
-printf '%s\n' "$claude_token" | "$node_bin" "$RELAY" --probe "$limits" 2> "$run/probe.log" \
-  || budget_stop "週間枠の使用率を読めない ($(tail -n 1 "$run/probe.log"))"
+printf '%s\n' "$claude_token" | "$node_bin" "$RELAY" --probe "$limits" \
+  || budget_stop "週間枠の使用率を読めない (中継の probe が失敗した)"
 budget_rc=0
 budget_msg="$(nb_check "$limits" "$(date +%s)" "$reserve_pct" "$margin_pct")" || budget_rc=$?
 case "$budget_rc" in
@@ -371,10 +371,14 @@ finish() {
   if [[ ! -e "$usage" ]]; then
     printf 'started_at\trepo\tissue\toutcome\texit_code\tsubtype\tnum_turns\tduration_ms\ttotal_cost_usd\twall_sec\trate_limits\tpr_url\trun_id\n' > "$usage"
   fi
+  # rate_limits の列は、中継が最後に読んだ週間枠の使用率 (#561)。
+  # Why not CLI の rate_limit_event: 1 回の実行で 1 回しか出ず、実行の終わりの値にならない
+  local rate_limits
+  rate_limits="$(jq -r '"seven_day=\(.utilization)"' "$limits" 2>/dev/null)" || rate_limits=""
   # pr_url の列は、公開を朝に移した (#567) ので空のまま。列の位置は前の行とそろえて残す
   jq -r --arg started "$started_at" --arg repo "$repo" --arg issue "$issue" --arg outcome "$outcome" \
-    --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" \
-    '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, .rate_limits, "", $run] | map(tostring) | @tsv' \
+    --arg rc "$rc" --arg subtype "$subtype" --arg wall "$duration_sec" --arg run "$run_id" --arg rl "$rate_limits" \
+    '[$started, $repo, $issue, $outcome, $rc, $subtype, (.num_turns // ""), (.duration_ms // ""), (.total_cost_usd // ""), $wall, $rl, "", $run] | map(tostring) | @tsv' \
     <<<"$1" >> "$usage"
   printf 'night-run: %s#%s → %s (run: %s)\n' "$repo" "$issue" "$outcome" "$run_id"
   [[ "$status" == 0 ]] || exit 3
@@ -433,7 +437,7 @@ fi
 if [[ -n "$pre_reason" ]]; then
   finalize
   add_failure "${pre_reason}。何もしていない"
-  finish '{"rate_limits": ""}'
+  finish '{}'
 fi
 # HEAD を含まない bundle から clone すると checkout されない (remote HEAD refers to nonexistent ref。git 2.56.1 で実測)。
 { pre_git update-ref "refs/heads/$default_branch" "$base_sha" \
@@ -480,12 +484,16 @@ env -i HOME="$HOME" PATH="$PATH" USER="${USER:-}" LOGNAME="${LOGNAME:-}" LANG="$
   "$SRT_BIN" --settings "$run/srt-settings.json" -- bash "$INNER" \
   < /dev/null > "$run/stream.jsonl" 2> "$run/stderr.log" &
 srt_pid=$!
+# srt のプロセスグループに TERM、猶予の後に KILL を送る。グループがもう無ければ 1
+stop_srt() {
+  kill -TERM -- "-$srt_pid" 2>/dev/null || return 1
+  sleep "$KILL_GRACE_SEC"
+  kill -KILL -- "-$srt_pid" 2>/dev/null || true
+}
 (
   sleep "$TIMEOUT_SEC"
   : > "$run/timed-out"
-  kill -TERM -- "-$srt_pid" 2>/dev/null || exit 0
-  sleep "$KILL_GRACE_SEC"
-  kill -KILL -- "-$srt_pid" 2>/dev/null || true
+  stop_srt
 ) &
 watch_pid=$!
 # 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)
@@ -493,18 +501,14 @@ watch_pid=$!
   while sleep "$BUDGET_POLL_SEC"; do
     ! nb_check "$limits" "$(date +%s)" "$reserve_pct" 0 > /dev/null || continue
     : > "$run/over-budget"
-    kill -TERM -- "-$srt_pid" 2>/dev/null || exit 0
-    sleep "$KILL_GRACE_SEC"
-    kill -KILL -- "-$srt_pid" 2>/dev/null || true
+    stop_srt
     exit 0
   done
 ) &
 budget_pid=$!
 on_signal() {
   set +e
-  kill -TERM -- "-$srt_pid" 2>/dev/null
-  sleep "$KILL_GRACE_SEC"
-  kill -KILL -- "-$srt_pid" 2>/dev/null
+  stop_srt
   kill -- "-$watch_pid" "-$budget_pid" 2>/dev/null
   exit 1
 }
@@ -523,16 +527,9 @@ over_budget=0
 [[ ! -e "$run/over-budget" ]] || over_budget=1
 finalize
 
-# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読む。
-# 最後の result に、最後の rate_limit_event の枠ごとの使用率を .rate_limits として足した 1 行にする。
-# 使用率は rate_limit_info の直下ではなく unifiedWindows.<枠>.utilization にある (CLI 2.1.326 の stream.jsonl で確認)。
-# 実行の終わりの値は中継の書く limits/<run の id>.json の方が新しい (CLI はこのイベントを 1 回の実行で 1 回しか出さない)
-result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result" or .type == "rate_limit_event")]
-  | (map(select(.type == "result")) | last // {})
-    + {rate_limits: (map(select(.type == "rate_limit_event") | .rate_limit_info | objects | .unifiedWindows | objects)
-      | last // {}
-      | to_entries | map("\(.key)=\(.value.utilization // "?")") | join(","))}' "$run/stream.jsonl")" \
-  || result='{"rate_limits": ""}'
+# 途中で止めた最終行は JSON として壊れていることがあるので、行ごとに fromjson? で読み、最後の result の 1 行にする
+result="$(jq -Rcn '[inputs | fromjson? | objects | select(.type == "result")] | last // {}' "$run/stream.jsonl")" \
+  || result='{}'
 subtype="$(jq -r '.subtype // "none" | tostring' <<<"$result")"
 # subtype は中の出力から来て理由のコメントに入るので、決まった形のものだけを使う
 valid_subtype() {
