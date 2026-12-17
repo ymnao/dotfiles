@@ -64,17 +64,16 @@ untracked として残り、以後の `git checkout` / `git merge` が「上書�
 
 作業ディレクトリの中に `git init -b main` / `git clone` すると、hooks の sample のコピーで
 `Operation not permitted` (rc=128) になる。scratchpad の中なら両方とも通り、commit もできる
-(2026-12-17、CLI 2.1.347 で実測)。新規 repo を作業ディレクトリに作るときは、`git init` を
-user に依頼する (fish 構文で提示)。user が init した後の add / commit / push と
+(2026-12-17、CLI 2.1.347 で実測)。`--template=<空ディレクトリ>` で hooks を避けても
+`.git/config` を書けずに止まる (2026-09-25 に実測)。新規 repo を作業ディレクトリに作るときは、
+`git init` を user に依頼する (fish 構文で提示)。user が init した後の add / commit / push と
 `gh repo create --source=<path> --push` は通る (2026-09-25 に実測)。
 
-`sandbox.allowNewRepositories` (2.1.346 で追加、user / managed の設定だけ) は入れていない。
-入れると、作業ディレクトリの中の新しいフォルダへの init と clone は通る。ドットで始まる
-フォルダは公式の説明どおり rc=128 のままだった。それでも、作った repo の `.git/config` は
-書けず (`git remote add` も `git config` も `could not lock config file`)、hooks も書けない
-(2026-12-17 に同じ版で実測。既存 repo の `.git/config` も書けないまま)。`/new-project` の既存
-フォルダの分岐は init の後に `remote add` が要るので、この設定では agent が打てる形にならない。
-sandbox を弱めるわりに得るものが小さいので入れていない (#591)。
+`sandbox.allowNewRepositories` (2.1.346 以降、user / managed のみ) は入れていない (#591)。
+入れると作業ディレクトリの中の新しいフォルダへの init と clone は通るが、作った repo の
+`.git/config` (冒頭の 1 と同じ) と hooks は書けず、`git remote add` が止まる (2026-12-17 に
+同じ版で実測)。`/new-project` の既存フォルダの分岐は init の後に `remote add` が要るので、
+agent が打てる形にならない。
 
 ## 既存ブランチ間の checkout で locked path が `M` で残る
 
