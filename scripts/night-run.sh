@@ -30,7 +30,7 @@
 # - 上限: NIGHT_MAX_TURNS (既定 200) と NIGHT_ISSUE_TIMEOUT_MIN (既定 120)。時間を超えたら
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - 週間枠 (#561): 着手の前に中継の probe で週間の使用率を読み、使用率と 1 件の見込みの消費の和が上限
-#   (scripts/lib/night-budget.sh) に届くか、読めなければ何もせずに exit 4。実行中も中継が書く最新の使用率を
+#   (scripts/lib/night-budget.sh) に届けば何もせずに exit 4、読めなければ何もせずに exit 1。実行中も中継が書く最新の使用率を
 #   見張り、上限に届いたら srt を止めて exit 4。どちらも pending に登録しない (issue の問題ではないので、
 #   agent-failed を付けずに次の夜にまた拾う)。割合の設定は ~/.config/night-run/budget (書式は night-run/budget.example)
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
@@ -180,24 +180,30 @@ valid_token() {
 }
 valid_token "$claude_token" || die "Keychain の token に英数字と _ と - 以外の文字がある"
 
-# 週間枠: GitHub に触る前に使用率を読む。止めるときは srt の前なので、実行ディレクトリには空のディレクトリしか無い。
-# 値は srt の中から読めない場所 (~ の下で allowRead の外) に置き、中から hard link などで書き換えられないようにする。
-# 実行の後も、その回の最後の使用率の記録として残す
+# 週間枠: GitHub に触る前に使用率を読む。止めるときは srt の前なので、実行ディレクトリには runner.pid と
+# 空のディレクトリしか無い。値は srt の中から読めない場所 (~ の下で allowRead の外) に置く (実行ディレクトリだと、
+# 中から hard link で書き換えられる疑いが残る)。実行の後も、その回の最後の使用率の記録として残す
 limits="$STATE_DIR/limits/$run_id.json"
 mkdir -p "$STATE_DIR/limits"
+# budget_stop <exit code> <理由>: 上限に届いたら 4 (想定内。night-batch.sh は夜を終える)、読めなければ 1 (token の
+# 失効などの故障。night-batch.sh は起動できなかったとして夜を打ち切り、exit 1 で知らせる)
 budget_stop() {
-  printf 'night-run: %s。何もせずに止める\n' "$1" >&2
+  printf 'night-run: %s。何もせずに止める\n' "$2" >&2
   rm -rf "$run"
-  exit 4
+  exit "$1"
 }
 printf '%s\n' "$claude_token" | "$node_bin" "$RELAY" --probe "$limits" \
-  || budget_stop "週間枠の使用率を読めない (中継の probe が失敗した)"
+  || budget_stop 1 "週間枠の使用率を読めない (中継の probe が失敗した)"
+now="$(date +%s)"
+# 過ぎたリセット時刻は上限 100% になるので、着手の前の値としては受けない (実行中にリセットをまたぐのは正当)
+jq -e --argjson now "$now" '.reset > $now' "$limits" > /dev/null 2>&1 \
+  || budget_stop 1 "週間枠のリセット時刻を読めないか、過ぎている ($limits)"
 budget_rc=0
-budget_msg="$(nb_check "$limits" "$(date +%s)" "$reserve_pct" "$margin_pct")" || budget_rc=$?
+budget_msg="$(nb_check "$limits" "$now" "$reserve_pct" "$margin_pct")" || budget_rc=$?
 case "$budget_rc" in
   0) printf 'night-run: 週間枠の%s。着手する\n' "$budget_msg" >&2 ;;
-  1) budget_stop "週間枠の${budget_msg}で、1 件の見込み (${margin_pct}%) を足すと上限に届く" ;;
-  *) budget_stop "週間枠の使用率を読めない ($limits の形が違う)" ;;
+  1) budget_stop 4 "週間枠の${budget_msg}で、1 件の見込み (${margin_pct}%) を足すと上限に届く" ;;
+  *) budget_stop 1 "週間枠の使用率を読めない ($limits の形が違う)" ;;
 esac
 # 読み取り専用。srt の中には渡さず、issue を読むのと公開前の照合にだけ使う
 issued="$(nc_issue_token "$repo")" || die "GitHub App の token を発行できない"
@@ -496,9 +502,12 @@ stop_srt() {
   stop_srt
 ) &
 watch_pid=$!
-# 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)
+# 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)。
+# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。親か srt が居なければ抜ける
+runner_pid=$$
 (
   while sleep "$BUDGET_POLL_SEC"; do
+    kill -0 "$runner_pid" 2>/dev/null && kill -0 -- "-$srt_pid" 2>/dev/null || exit 0
     ! nb_check "$limits" "$(date +%s)" "$reserve_pct" 0 > /dev/null || continue
     : > "$run/over-budget"
     stop_srt
@@ -648,7 +657,8 @@ prepare_pr() {
 
 reason=""
 comment_extra=""
-if [[ "$over_budget" == 1 ]]; then
+# 見張りが印を書いた直後に claude が正常に終わっていた回は、上限より完成した結果を採る
+if [[ "$over_budget" == 1 && ! ( "$rc" == 0 && "$subtype" == success ) ]]; then
   outcome="over-budget"
 elif [[ "$timed_out" == 1 ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"

@@ -20,8 +20,8 @@ set -euo pipefail
 #      走った後に登録できなければ exit 3
 #   7. 中には外で取った default branch の bundle だけを渡す。default branch が submodule・LFS を使うか git fsck で
 #      弾かれるなら、srt を起動せずに止めた理由を登録して exit 2。中が返した commit も fsck を通してから取り込む
-#   8. 週間枠 (#561): 着手の前の probe で使用率を読めないか、見込みを足すと上限に届くなら、GitHub にも srt にも
-#      触らず何も残さずに exit 4。上限は日中用に残す割合とリセットまでの残りで決まる。実行中に中継の書いた
+#   8. 週間枠 (#561): 着手の前の probe で、見込みを足すと上限に届くなら exit 4、使用率を読めないかリセット時刻が
+#      過ぎていれば exit 1。どちらも GitHub にも srt にも触らず何も残さない。上限は日中用に残す割合とリセットまでの残りで決まる。実行中に中継の書いた
 #      使用率が上限に届いたら止め、pending に登録せずに exit 4。usage.tsv の使用率は中継が最後に書いた値
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -155,7 +155,7 @@ EOF
 RELAY_STUB="$WORKDIR/relay-stub/node"
 mkdir -p "$WORKDIR/relay-stub"
 # --probe <file>: stdin を控え、STUB_PROBE で週間枠の値を書く (low = 使用率 0.1 でリセットまで 7 日、
-# high = 0.47 で 7 日、eve = 0.9 で 1 時間、bad = 形の違う JSON、fail = 書かずに exit 1)。
+# high = 0.47 で 7 日、eve = 0.9 で 1 時間、past = リセットが 1 分前、bad = 形の違う JSON、fail = 書かずに exit 1)。
 # --limits <file>: STUB_LIMITS_LATER=high なら、1 秒後に実行中の使用率を 0.6 (リセットまで 7 日) にする
 cat > "$RELAY_STUB" <<'EOF'
 #!/usr/bin/env bash
@@ -168,6 +168,7 @@ if [ "${2:-}" = --probe ]; then
     low) printf '{"utilization":0.1,"reset":%s}\n' "$week" > "$3" ;;
     high) printf '{"utilization":0.47,"reset":%s}\n' "$week" > "$3" ;;
     eve) printf '{"utilization":0.9,"reset":%s}\n' "$((now + 3600))" > "$3" ;;
+    past) printf '{"utilization":0.1,"reset":%s}\n' "$((now - 60))" > "$3" ;;
     bad) printf '{"utilization":"0.1"}\n' > "$3" ;;
     *) echo "probe: POST /v1/messages (probe) 401" >&2; exit 1 ;;
   esac
@@ -530,7 +531,9 @@ check "pr: probe も同じファイルに書く" eq "$(sed -n 2,3p "$C/log/relay
 # 中継に実際に渡したパスで見る (上の LIMITS はこのテストが組み立てた期待値なので、照合に使うと必ず通る)
 check "pr: 週間枠の値は srt の allowRead に無い" \
   jq_ok --arg l "$(sed -n 3p "$C/log/relay-args")" \
-  '$l != "" and ([.filesystem.allowRead[] | select(. as $p | $l | startswith($p))] | length == 0)' "$C/log/srt-settings.json"
+  --arg home "$C/home" \
+  '$l != "" and ([.filesystem.allowRead[] | sub("^~"; $home) | select(. as $p | $l | startswith($p))] | length == 0)' \
+  "$C/log/srt-settings.json"
 for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY= "CLAUDE_CONFIG_DIR=$WORK/config" \
   GIT_TERMINAL_PROMPT=0 "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "NR_OUT=$WORK/out" NR_DEFAULT_BRANCH=main \
   "INTEGRITY_HOME=$WORK/no-home"; do
@@ -828,16 +831,19 @@ done
 check "timeout: transcript を写す" eq "$(cat "$RUN/transcript/-Users-p/s.jsonl")" transcript
 
 # --- 週間枠 (#561): 上限 = 1 − 日中用に残す割合 × (リセットまでの残り / 7 日) ---
-# 着手の前に止める回は、GitHub にも srt にも触らず、pending にも実行ディレクトリにも何も残さない
+# 着手の前に止める回は、GitHub にも srt にも触らず (App の token も発行しない)、pending にも実行ディレクトリにも
+# 何も残さない。上限に届いたら exit 4、読めなければ (故障なので) exit 1
 budget_untouched() {
-  absent "$C/log/srt-env" && absent "$C/log/gh.log" && absent "$PEND" && [ -z "$RUN" ] \
+  absent "$C/log/srt-env" && absent "$C/log/gh.log" && absent "$C/log/token-args" && absent "$PEND" && [ -z "$RUN" ] \
     && [ -z "$(find "$C/home/.local/state/night-run/work" -mindepth 1 -maxdepth 1 2>/dev/null)" ]
 }
-for kind in fail bad high; do
+for spec in fail=1 bad=1 past=1 high=4; do
+  kind="${spec%=*}"
   run_case "budget-$kind" STUB_PROBE="$kind"
-  check "budget-$kind: exit 4" eq "$RC" 4
+  check "budget-$kind: exit ${spec#*=}" eq "$RC" "${spec#*=}"
   check "budget-$kind: 何もせずに止める" budget_untouched
   [ "$kind" != fail ] || check "budget-fail: 読めない理由に probe の stderr" contains "probe) 401" "$C/err"
+  [ "$kind" != past ] || check "budget-past: 過ぎたリセット時刻を着手の前の値として受けない" contains "過ぎている" "$C/err"
 done
 check "budget-high: 使用率 47% + 見込み 5% は上限 50% に届く" contains "使用率 47% / 上限 50%" "$C/err"
 
@@ -867,6 +873,7 @@ check "budget-midrun: 実行中に上限 (50%) に届いたら時間の上限を
 check "budget-midrun: exit 4" eq "$RC" 4
 check "budget-midrun: 何も公開しない" wrote_nothing
 check "budget-midrun: pending に登録しない (agent-failed を付けない)" absent "$PEND"
+check "budget-midrun: claude は起動していた" test -s "$C/log/claude-pid"
 check "budget-midrun: claude のプロセスまで止める" not alive "$(cat "$C/log/claude-pid")"
 check "budget-midrun: usage.tsv の outcome" eq "$(col 4)" over-budget
 check "budget-midrun: 時間の上限で止めた扱いにしない" absent "$RUN/timed-out"

@@ -21,7 +21,8 @@
 # - 印: 着手時に wip/ に印を置き、night-run.sh の後で消す。night-run.sh が結果を pending に登録できなかった
 #   (exit 3) 回は印を残して夜を打ち切り、次の晩に「途中で終わった」として pending に登録する。登録できるまで印を
 #   残し、その issue は拾わない (拾うと、結果を置けないまま同じ issue を毎晩やり直す)。
-#   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)
+#   起動できなかった (exit 1) 回は印を消して夜を打ち切る (issue は agent-ready のままなので、次の晩にまた拾う)。
+#   週間枠の上限 (exit 4) の回も印を消すが、失敗にはせずに夜を終える (#561)
 # - repo ごとの設定: 対象 repo の .claude/night.conf (書式は night-run/night.conf.example)
 #
 # 選定 (repo ごと、番号の小さい順):

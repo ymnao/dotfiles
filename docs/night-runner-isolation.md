@@ -357,14 +357,18 @@ App の token の発行・`gh` は時間帯の中でしか通らないので、`
   (書式は `night-run/budget.example`。アカウントごとの値なので、repo ごとの `night.conf` には置かない)。判定は
   `scripts/lib/night-budget.sh`
 - 着手の前: `night-run.sh` が中継の `--probe` で最小の `/v1/messages` を 1 回送り、応答のヘッダーから使用率と
-  リセット時刻を読む。使用率に 1 件の見込み (既定 5%) を足して上限に届くか、読めなければ、GitHub にも `srt` にも
-  触らずに exit 4 で止める。`night-batch.sh` は印を消して夜を終える (枠は repo をまたいで共有)。pending には登録しない
-  (issue の問題ではないので、`agent-failed` を付けずに次の夜にまた拾う)
+  リセット時刻を読む。使用率に 1 件の見込み (既定 5%) を足して上限に届けば、GitHub にも `srt` にも触らずに exit 4 で
+  止める。`night-batch.sh` は印を消して夜を終える (枠は repo をまたいで共有)。pending には登録しない (issue の問題では
+  ないので、`agent-failed` を付けずに次の夜にまた拾う)。読めないとき (probe の失敗・ヘッダーが無い・リセット時刻が
+  過ぎている) も何もせずに止めるが、exit 1 にする。token の失効やヘッダー名の違いは毎晩続く故障なので、
+  `night-batch.sh` が「起動できなかった」として `launchd.log` に出し、上限で止まった夜と見分けられるようにする
 - 実行中: 中継が応答ごとに最新の値を書き、`night-run.sh` が 30 秒ごとに見張る。上限に届いたら `srt` を止め、何も
-  公開せずに exit 4。CLI の `rate_limit_event` は 1 回の実行で 1 回しか出ない (#568 の 7 回の `stream.jsonl`。assistant の
+  公開せずに exit 4。応答にヘッダーが無かった回は前の値が残る (中継の `relay.log` に `no-limits` と出る)。
+  CLI の `rate_limit_event` は 1 回の実行で 1 回しか出ない (#568 の 7 回の `stream.jsonl`。assistant の
   13〜45 回のメッセージに対して 1 回) ので、実行中の消費はこれでは追えない
 - 値の置き場は `~/.local/state/night-run/limits/<run の id>.json`。実行ディレクトリに置くと `srt` の中から読め、
-  「実機の確認手順」の 9 が未確認のうちは hard link で書き換えられる疑いが残るため、`allowRead` の外に置く
+  「実機の確認手順」の 9 が未確認のうちは hard link で書き換えられる疑いが残るため、`allowRead` の外に置く。
+  `denyRead` の下のファイルにも `ln` できないかは測っていない (手順 9 に含める)
 - 1 件の見込みの根拠: #568 の試運転 (Claude Code 2.1.326、README の 2 行の置換、12〜38 turn) で、続けて走らせた回の
   使用率は 16:40 → 16:54 で 0.03 → 0.04、07:11 → 07:32 で 0.07 → 0.07 (値は 0.01 刻み)。実際の issue はこれより
   大きい (推測) ので、既定の 5% は余裕を見た値で、夜の結果 (`usage.tsv` と `limits/`) を見て直す
@@ -400,10 +404,12 @@ user のシェルで、ランナーと同じ `srt` の設定を使って打つ�
 9. `srt` の中で、実行ディレクトリの直下の書けないファイル (`srt-settings.json`) へ `clone/` から `ln` するか、
    できた hard link へ追記するかのどちらかが `Operation not permitted` になること。対照として、`clone/` の中のファイルへの
    hard link には追記できること。追記できた場合は、`base.bundle` は SHA の照合で止まるが、`allowRead` にある
-   実行ディレクトリの外 (`{DOTFILES}/claude` など) も同じ手で書けるとみて扱う
-10. (`srt` の外で) `security find-generic-password -s night-run.claude-oauth-token -w | node scripts/lib/night-run-relay.mjs --probe <file>`
-    が exit 0 になり、`<file>` に 0〜1 の `utilization` と unix 秒の `reset` の JSON が 1 行あること。`reset` は
-    `/usage` のリセット時刻と、`utilization` は `/usage` の週間の割合と合うこと (「週間枠」の前提)
+   実行ディレクトリの外 (`{DOTFILES}/claude` など) も同じ手で書けるとみて扱う。あわせて、`denyRead` の下の
+   `~/.local/state/night-run/limits/` のファイルへの `ln` も `Operation not permitted` になること (「週間枠」の値の置き場)
+10. (`srt` の外で、dotfiles のチェックアウトから) `security find-generic-password -s night-run.claude-oauth-token -w | node scripts/lib/night-run-relay.mjs --probe /tmp/night-probe.json`
+    が exit 0 になり、`/tmp/night-probe.json` に 0〜1 の `utilization` と unix 秒の `reset` の JSON が 1 行あること。
+    `reset` は `/usage` のリセット時刻と、`utilization` は `/usage` の週間の割合と合うこと (「週間枠」の前提)。
+    試運転の後に、その回の `relay.log` に `no-limits` が無いこと (応答ごとにヘッダーが付く前提)
 
 1〜4 に当たる確認は「前提の実測」と「`claude -p` の実測」で通した (どちらもランナーの実際の設定ではない)。
 ランナーの実際の `allowRead` での 1〜9 はまだ通していない。

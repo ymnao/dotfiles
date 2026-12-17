@@ -26,6 +26,7 @@ import { pipeline } from 'node:stream';
 import { timingSafeEqual } from 'node:crypto';
 
 const UPSTREAM = 'api.anthropic.com';
+const PROBE_TIMEOUT_MS = 60_000;
 const ALLOWED_PATHS = new Set(['/v1/messages', '/v1/messages/count_tokens']);
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'proxy-authenticate',
@@ -106,10 +107,12 @@ function probe(file) {
     (res) => {
       log('POST', '/v1/messages (probe)', res.statusCode);
       res.resume();
-      // 枠を使い切った 429 でもヘッダーは返るので、状態コードではなくヘッダーが読めたかで決める
+      // 状態コードではなくヘッダーが読めたかで決める (枠を使い切った 429 にもヘッダーが付けば、上限の判定で止まる)
       process.exitCode = recordLimits(file, res.headers) ? 0 : 1;
     },
   );
+  // 応答が来ないまま待つと、night-batch.sh がロックを握ったまま次の夜も動かない
+  req.setTimeout(PROBE_TIMEOUT_MS, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
   req.on('error', (err) => {
     log('POST', '/v1/messages (probe)', `upstream-error ${err.code ?? ''}`);
     process.exitCode = 1;
@@ -153,7 +156,11 @@ function serve(limitsFile) {
       { host: UPSTREAM, port: 443, method: 'POST', path: path + url.search, headers, agent: upstreamAgent },
       (up) => {
         log(req.method, path, up.statusCode);
-        if (limitsFile) recordLimits(limitsFile, up.headers);
+        // 書けなかった回は前の値が残り、night-run.sh の見張りはそれで判定する。どの応答にヘッダーが付くかを
+        // 実機で確かめるため、/v1/messages で読めなかった回を残す
+        if (limitsFile && !recordLimits(limitsFile, up.headers) && path === '/v1/messages') {
+          log(req.method, path, 'no-limits');
+        }
         const out = {};
         for (const [name, value] of Object.entries(up.headers)) {
           if (!HOP_BY_HOP.has(name)) out[name] = value;
