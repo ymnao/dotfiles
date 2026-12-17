@@ -12,7 +12,10 @@ description: 個人開発を新しく始めるときに、調査 → GitHub repo
   repo は cwd の下に clone する。`check` 以外で cwd が git の作業ツリーの中なら
   (`git rev-parse --is-inside-work-tree` が成功したら) 止める — 既存 repo への後付けは対象外。
   `check` は対象 repo の作業ツリーの中で起動する。repo 名のフォルダが git 未初期化で既にある
-  (HANDOFF.md などだけ置いてある) ときは、そのフォルダで起動して step 2 の「既存フォルダの場合」に従う
+  (HANDOFF.md などだけ置いてある) ときは、そのフォルダで起動して step 2 の「既存フォルダの場合」に従う。
+  どちらで起動されたかは step 1 で repo 名を決めた後に見分ける: cwd の末尾のディレクトリ名が repo 名と
+  同じなら既存フォルダ、違えば親ディレクトリ。親なのに cwd の下に repo 名のフォルダが既にあるときは、
+  そのフォルダで起動し直すかを user に聞く
 - `<repo-dir>` は新しい repo の作業ツリーの**絶対パス** (`pwd` で得た親ディレクトリ + `/<name>`。
   既存フォルダでは `pwd` の値。`check` 単独では `git rev-parse --show-toplevel` の値) で、以後はリテラルで埋める。相対パスに
   しないのは、Bash tool の cwd が呼び出しをまたいで残り、途中で `cd` すると指す先がずれるため
