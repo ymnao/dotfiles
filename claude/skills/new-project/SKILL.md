@@ -12,10 +12,8 @@ description: 個人開発を新しく始めるときに、調査 → GitHub repo
   repo は cwd の下に clone する。`check` 以外で cwd が git の作業ツリーの中なら
   (`git rev-parse --is-inside-work-tree` が成功したら) 止める — 既存 repo への後付けは対象外。
   `check` は対象 repo の作業ツリーの中で起動する。repo 名のフォルダが git 未初期化で既にある
-  (HANDOFF.md などだけ置いてある) ときは、そのフォルダで起動して step 2 の「既存フォルダの場合」に従う。
-  どちらで起動されたかは step 1 で repo 名を決めた後に見分ける: cwd の末尾のディレクトリ名が repo 名と
-  同じなら既存フォルダ、違えば親ディレクトリ。親なのに cwd の下に repo 名のフォルダが既にあるときは、
-  そのフォルダで起動し直すかを user に聞く
+  (HANDOFF.md などだけ置いてある) ときは、そのフォルダで起動して step 2 の「既存フォルダの場合」に従う
+  (どちらで起動されたかは step 1 の最初に見分ける)
 - `<repo-dir>` は新しい repo の作業ツリーの**絶対パス** (`pwd` で得た親ディレクトリ + `/<name>`。
   既存フォルダでは `pwd` の値。`check` 単独では `git rev-parse --show-toplevel` の値) で、以後はリテラルで埋める。相対パスに
   しないのは、Bash tool の cwd が呼び出しをまたいで残り、途中で `cd` すると指す先がずれるため
@@ -43,12 +41,16 @@ description: 個人開発を新しく始めるときに、調査 → GitHub repo
 `/grill-me` の聞き方で 1 問ずつ、毎回推奨する回答を添えて決める。コードも repo も
 まだ無いので、ここで決めないことは後のステップで推測に置き換わる。
 
+repo 名 (英小文字・数字・`-` `_` `.` だけ) を最初に決め、その場で起動場所を見分ける。cwd の末尾の
+ディレクトリ名が repo 名と同じなら既存フォルダ (step 2 の「既存フォルダの場合」)、違えば親ディレクトリ。
+親で、cwd の下に repo 名のフォルダが既にあるなら止め、そのフォルダで起動し直すよう伝える。
+
 - 作るもの・使う人・最初に動かす範囲 (MVP)
 - 言語とパッケージマネージャ。`<dotfiles>/claude/templates/` のどのディレクトリに当たるか
   (以下 `<claude テンプレート>`。当たらなければ step 3 で CLAUDE.md と `.claude/settings.json` を
   手で書く) と、https://github.com/github/gitignore のどの雛形を使うか (以下 `<gitignore 名>`。
   ファイル名から `.gitignore` を落としたもの。例: `Node`, `Python`)
-- repo 名 (英小文字・数字・`-` `_` `.` だけ)、public / private (既定は private)、
+- public / private (既定は private)、
   public なら LICENSE (推奨は MIT。private では置かない)
 - 類似 OSS / サービスを WebSearch で 3 件ほど挙げ、何を真似て何を変えるかを 1 行ずつ
 
