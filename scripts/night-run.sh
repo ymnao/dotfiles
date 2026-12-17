@@ -31,7 +31,7 @@
 #   srt のプロセスグループに TERM、猶予の後に KILL を送る。上限で止めた回は何も公開しない
 # - 週間枠 (#561): 着手の前に中継の probe で週間の使用率を読み、使用率と 1 件の見込みの消費の和が上限
 #   (scripts/lib/night-budget.sh) に届けば何もせずに exit 4、読めなければ何もせずに exit 1。実行中も中継が書く最新の使用率を
-#   見張り、上限に届いたら srt を止めて exit 4。どちらも pending に登録しない (issue の問題ではないので、
+#   見張り、上限に届いたら srt を止めて exit 4 (srt が先に自分で終わっていれば、その結果を採る)。どちらも pending に登録しない (issue の問題ではないので、
 #   agent-failed を付けずに次の夜にまた拾う)。割合の設定は ~/.config/night-run/budget (書式は night-run/budget.example)
 # - --print-srt-settings: 実行ディレクトリと srt の設定だけを作り、設定のパスを出して終える
 #   (docs の「実機の確認手順」で同じ設定を使うため。中継は起動しないので、通信先は無い)
@@ -499,12 +499,20 @@ stop_srt() {
 ) &
 watch_pid=$!
 # 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)。
-# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。そのときは見張る者が
-# 居なくなるので、srt を止めて抜ける (親が生きていれば、srt の後で親がこの見張りを止める)
+# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。そのときは片付ける者が
+# 居なくなるので、srt と中継と時間の見張りを止めて抜ける (親が生きていれば、srt の後で親がこの見張りを止める)
 (
   while sleep "$BUDGET_POLL_SEC"; do
-    kill -0 "$$" 2>/dev/null || { stop_srt; exit 0; }
+    if ! kill -0 "$$" 2>/dev/null; then
+      stop_srt
+      kill "$relay_pid" 2>/dev/null
+      kill -- "-$watch_pid" 2>/dev/null
+      exit 0
+    fi
     ! nb_check "$limits" "$(date +%s)" "$reserve_pct" 0 > /dev/null || continue
+    # srt が自分で終わっていた回は、印を書かずに結果を採る。
+    # Why not 親が rc で見分ける: srt 0.0.83 は中のコマンドが TERM で死ぬと exit 0 で終わり、止めた回と区別できない
+    kill -0 "$srt_pid" 2>/dev/null || exit 0
     : > "$run/over-budget"
     stop_srt
     exit 0
@@ -542,10 +550,6 @@ valid_subtype() {
   [[ "$1" =~ ^[a-z_]{1,40}$ ]]
 }
 valid_subtype "$subtype" || subtype="unknown"
-# 見張りが印を書いた直後に claude が正常に終わっていた回は、上限より完成した結果を採る
-if [[ "$rc" == 0 && "$subtype" == success ]]; then
-  over_budget=0
-fi
 
 # 公開してよいかを決める。どのファイルも本物の token と完全一致で照合し、.bin 以外のテキストは secretlint にも
 # 掛ける。照合できなかったとき (grep の exit 2 を含む) も「当たった」側に倒す (公開しない)。

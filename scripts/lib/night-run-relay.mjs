@@ -17,7 +17,7 @@
 // - --limits: 応答の週間枠のヘッダー (使用率とリセット時刻) を受けるたびに、最新の値を JSON 1 行で書く (#561)。
 //   CLI の rate_limit_event は 1 回の実行で 1 回しか出ないので、実行中の消費はここで追う
 // - --probe: 中継はせず、最小の /v1/messages を 1 回送って週間枠のヘッダーを --limits と同じ形で書く。
-//   書けたら exit 0、ヘッダーが無いか送れなければ exit 1 (#561)
+//   書けたら exit 0。ヘッダーが無い・形が違う・リセット時刻が過ぎている・送れない・応答が来ない (60 秒) なら exit 1 (#561)
 
 import http from 'node:http';
 import https from 'node:https';

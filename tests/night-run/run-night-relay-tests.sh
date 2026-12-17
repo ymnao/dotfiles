@@ -74,6 +74,8 @@ https.request = (opts, cb) => {
       res.headers = headers;
       res.resume = () => {};
       cb(res);
+      // ヘッダーを読んだ後に本文の途中で切れた形
+      if (mode === 'late-error') req.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
     });
   };
   return req;
@@ -105,6 +107,10 @@ check "ok: 書きかけのファイルを残さない" absent "$C/limits.json.tm
 run_probe status-429 FAKE_MODE=429
 check "429: ヘッダーが読めれば exit 0 (状態コードは見ない)" eq "$RC" 0
 check "429: 書く" test -f "$C/limits.json"
+
+run_probe late-error FAKE_MODE=late-error
+check "ヘッダーの後の切断: 読んだ結果を採って exit 0" eq "$RC" 0
+check "ヘッダーの後の切断: 書く" test -f "$C/limits.json"
 
 run_probe integer FAKE_UTIL=1
 check "使用率 1: exit 0" eq "$RC" 0

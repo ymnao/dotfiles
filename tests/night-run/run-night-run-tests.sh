@@ -840,6 +840,7 @@ for kind in fail bad; do
   check "budget-$kind: exit 1" eq "$RC" 1
   check "budget-$kind: 何もせずに止める" budget_untouched
 done
+check "budget-bad: 読めない理由に形の違い" contains "形が違う" "$C/err"
 check "budget-fail: 読めない理由に probe の stderr" contains "probe) 401" "$WORKDIR/case-budget-fail/err"
 run_case budget-high STUB_PROBE=high
 check "budget-high: exit 4" eq "$RC" 4
