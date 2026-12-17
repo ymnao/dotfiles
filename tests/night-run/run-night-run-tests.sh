@@ -528,8 +528,10 @@ check "pr: 中継は limits/<run の id>.json に週間枠を書く" \
   eq "$(sed -n 2,3p "$C/log/relay-args" | tr '\n' ' ')" "--limits $LIMITS "
 check "pr: probe には本物の token だけを stdin で渡す" eq "$(cat "$C/log/relay-probe-stdin")" claude-tok
 check "pr: probe も同じファイルに書く" eq "$(sed -n 2,3p "$C/log/relay-probe-args" | tr '\n' ' ')" "--probe $LIMITS "
+# 中継に実際に渡したパスで見る (上の LIMITS はこのテストが組み立てた期待値なので、照合に使うと必ず通る)
 check "pr: 週間枠の値は srt の allowRead に無い" \
-  jq_ok --arg l "$LIMITS" '[.filesystem.allowRead[] | select(. as $p | $l | startswith($p))] | length == 0' "$C/log/srt-settings.json"
+  jq_ok --arg l "$(sed -n 3p "$C/log/relay-args")" \
+  '$l != "" and ([.filesystem.allowRead[] | select(. as $p | $l | startswith($p))] | length == 0)' "$C/log/srt-settings.json"
 for line in ANTHROPIC_BASE_URL=http://127.0.0.1:4242 GH_TOKEN= ANTHROPIC_API_KEY= "CLAUDE_CONFIG_DIR=$WORK/config" \
   GIT_TERMINAL_PROMPT=0 "GIT_CONFIG_GLOBAL=$WORK/git/config" "TMPDIR=$WORK/tmp" "NR_OUT=$WORK/out" NR_DEFAULT_BRANCH=main \
   "INTEGRITY_HOME=$WORK/no-home"; do
