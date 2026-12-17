@@ -194,12 +194,8 @@ budget_stop() {
 }
 printf '%s\n' "$claude_token" | "$node_bin" "$RELAY" --probe "$limits" \
   || budget_stop 1 "週間枠の使用率を読めない (中継の probe が失敗した)"
-now="$(date +%s)"
-# 過ぎたリセット時刻は上限 100% になるので、着手の前の値としては受けない (実行中にリセットをまたぐのは正当)
-jq -e --argjson now "$now" '.reset > $now' "$limits" > /dev/null 2>&1 \
-  || budget_stop 1 "週間枠のリセット時刻を読めないか、過ぎている ($limits)"
 budget_rc=0
-budget_msg="$(nb_check "$limits" "$now" "$reserve_pct" "$margin_pct")" || budget_rc=$?
+budget_msg="$(nb_check "$limits" "$(date +%s)" "$reserve_pct" "$margin_pct")" || budget_rc=$?
 case "$budget_rc" in
   0) printf 'night-run: 週間枠の%s。着手する\n' "$budget_msg" >&2 ;;
   1) budget_stop 4 "週間枠の${budget_msg}で、1 件の見込み (${margin_pct}%) を足すと上限に届く" ;;
@@ -503,11 +499,11 @@ stop_srt() {
 ) &
 watch_pid=$!
 # 週間枠の見張り: 中継が応答ごとに書く使用率が上限に届いたか、読めなくなったら止める (1 件の見込みは足さない)。
-# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。親か srt が居なければ抜ける
-runner_pid=$$
+# 独立したプロセスグループなので、night-run.sh が trap を通らずに死んでも巻き込まれない。そのときは見張る者が
+# 居なくなるので、srt を止めて抜ける (親が生きていれば、srt の後で親がこの見張りを止める)
 (
   while sleep "$BUDGET_POLL_SEC"; do
-    kill -0 "$runner_pid" 2>/dev/null && kill -0 -- "-$srt_pid" 2>/dev/null || exit 0
+    kill -0 "$$" 2>/dev/null || { stop_srt; exit 0; }
     ! nb_check "$limits" "$(date +%s)" "$reserve_pct" 0 > /dev/null || continue
     : > "$run/over-budget"
     stop_srt
@@ -546,6 +542,10 @@ valid_subtype() {
   [[ "$1" =~ ^[a-z_]{1,40}$ ]]
 }
 valid_subtype "$subtype" || subtype="unknown"
+# 見張りが印を書いた直後に claude が正常に終わっていた回は、上限より完成した結果を採る
+if [[ "$rc" == 0 && "$subtype" == success ]]; then
+  over_budget=0
+fi
 
 # 公開してよいかを決める。どのファイルも本物の token と完全一致で照合し、.bin 以外のテキストは secretlint にも
 # 掛ける。照合できなかったとき (grep の exit 2 を含む) も「当たった」側に倒す (公開しない)。
@@ -657,8 +657,7 @@ prepare_pr() {
 
 reason=""
 comment_extra=""
-# 見張りが印を書いた直後に claude が正常に終わっていた回は、上限より完成した結果を採る
-if [[ "$over_budget" == 1 && ! ( "$rc" == 0 && "$subtype" == success ) ]]; then
+if [[ "$over_budget" == 1 ]]; then
   outcome="over-budget"
 elif [[ "$timed_out" == 1 ]]; then
   reason="時間の上限 (${TIMEOUT_MIN} 分) を超えたので止めた。何も公開していない"

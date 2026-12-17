@@ -8,7 +8,8 @@ set -euo pipefail
 #   1. 送り先: api.anthropic.com の POST /v1/messages に、stdin の token を Authorization で、max_tokens 1 で送る
 #   2. 書くもの: 週間枠のヘッダー (使用率とリセット時刻) が両方読めたときだけ JSON 1 行を書いて exit 0。
 #      状態コードは見ない (429 でもヘッダーがあれば書く)
-#   3. fail-closed: ヘッダーが無い・空・数の形でない・通信の失敗・応答が来ない (timeout) は書かずに exit 1
+#   3. fail-closed: ヘッダーが無い・空・数の形でない・リセット時刻が過ぎている・通信の失敗・応答が来ない (timeout) は
+#      書かずに exit 1
 #   4. 引数と stdin の形が違えば exit 1。stderr に token を書かない
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -40,7 +41,7 @@ check() {
 }
 not() { ! "$@"; }
 eq() { [ "$1" = "$2" ]; }
-absent() { [ ! -e "$1" ]; }
+absent() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 contains() { grep -qF -- "$1" "$2" 2>/dev/null; }
 
 # https.request の代わり: 送り先・Authorization・本文を FAKE_LOG に JSON 1 行で残し、FAKE_MODE で応答を選ぶ。
@@ -65,7 +66,7 @@ https.request = (opts, cb) => {
       if (mode === 'error') { req.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })); return; }
       const headers = {};
       const u = value('FAKE_UTIL', '0.07');
-      const r = value('FAKE_RESET', '1796202000');
+      const r = value('FAKE_RESET', '4102444800');
       if (u !== '-') headers['anthropic-ratelimit-unified-7d-utilization'] = u;
       if (r !== '-') headers['anthropic-ratelimit-unified-7d-reset'] = r;
       const res = new EventEmitter();
@@ -92,7 +93,7 @@ run_probe() {
 
 run_probe ok
 check "ok: exit 0" eq "$RC" 0
-check "ok: 使用率とリセット時刻を JSON 1 行で書く" eq "$(cat "$C/limits.json")" '{"utilization":0.07,"reset":1796202000}'
+check "ok: 使用率とリセット時刻を JSON 1 行で書く" eq "$(cat "$C/limits.json")" '{"utilization":0.07,"reset":4102444800}'
 check "ok: api.anthropic.com の POST /v1/messages に送る" \
   eq "$(jq -r '"\(.host) \(.method) \(.path)"' "$C/calls.jsonl")" "api.anthropic.com POST /v1/messages"
 check "ok: stdin の token を Authorization で送る" eq "$(jq -r .auth "$C/calls.jsonl")" "Bearer tok-real-0123"
@@ -111,7 +112,7 @@ check "使用率 1: そのまま書く" eq "$(jq -r .utilization "$C/limits.json
 
 i=0
 for spec in FAKE_UTIL=- FAKE_RESET=- FAKE_UTIL= FAKE_RESET= FAKE_UTIL=1e-2 FAKE_UTIL=-0.1 FAKE_UTIL=.5 \
-  'FAKE_UTIL=0.03, 0.04' FAKE_RESET=1.5 FAKE_RESET=2026-12-17T00:00:00Z; do
+  'FAKE_UTIL=0.03, 0.04' FAKE_RESET=1.5 FAKE_RESET=2026-12-17T00:00:00Z "FAKE_RESET=$(($(date +%s) - 60))"; do
   i=$((i + 1))
   run_probe "bad-header-$i" "$spec"
   check "読めないヘッダー ($spec): exit 1" eq "$RC" 1

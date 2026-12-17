@@ -62,10 +62,11 @@ function readLimits(headers) {
   return { utilization: Number(u), reset: Number(r) };
 }
 
-// recordLimits <file> <応答のヘッダー>: 読めたときだけ書く。読む側が書きかけを読まないよう、別名に書いてから置き換える
-function recordLimits(file, headers) {
+// recordLimits <file> <応答のヘッダー> [notAfter]: 読めて、リセット時刻が notAfter より後のときだけ書く。
+// 読む側が書きかけを読まないよう、別名に書いてから置き換える
+function recordLimits(file, headers, notAfter = 0) {
   const limits = readLimits(headers);
-  if (!file || !limits) return false;
+  if (!file || !limits || limits.reset <= notAfter) return false;
   try {
     writeFileSync(`${file}.tmp`, `${JSON.stringify(limits)}\n`);
     renameSync(`${file}.tmp`, file);
@@ -107,15 +108,17 @@ function probe(file) {
     (res) => {
       log('POST', '/v1/messages (probe)', res.statusCode);
       res.resume();
-      // 状態コードではなくヘッダーが読めたかで決める (枠を使い切った 429 にもヘッダーが付けば、上限の判定で止まる)
-      process.exitCode = recordLimits(file, res.headers) ? 0 : 1;
+      // 状態コードではなくヘッダーが読めたかで決める (枠を使い切った 429 にもヘッダーが付けば、上限の判定で止まる)。
+      // 過ぎたリセット時刻は上限 100% に読めてしまうので、着手の前の値としては受けない (実行中にまたぐのは正当)
+      process.exitCode = recordLimits(file, res.headers, Math.floor(Date.now() / 1000)) ? 0 : 1;
     },
   );
   // 応答が来ないまま待つと、night-batch.sh がロックを握ったまま次の夜も動かない
   req.setTimeout(PROBE_TIMEOUT_MS, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
   req.on('error', (err) => {
     log('POST', '/v1/messages (probe)', `upstream-error ${err.code ?? ''}`);
-    process.exitCode = 1;
+    // ヘッダーを読んだ後に本文の途中で切れた回は、読んだ結果を採る
+    process.exitCode ??= 1;
   });
   req.end(body);
 }
