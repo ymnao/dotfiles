@@ -8,8 +8,8 @@
   "devDependencies": {
     "@secretlint/secretlint-rule-preset-recommend": "^13.1.0",
     "@textlint-ja/textlint-rule-preset-ai-writing": "^1.7.2",
-    "secretlint": "^14.1.0",
-    "textlint": "^16.1.4",
+    "secretlint": "^15.1.0",
+    "textlint": "^16.2.0",
     "textlint-rule-preset-ai-words-ja": "^1.2.1"
   }
 }
