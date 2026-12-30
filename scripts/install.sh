@@ -34,18 +34,26 @@ For detailed Windows setup instructions, see README.md"
 esac
 
 # Homebrew
+bundle_failed=0
 if [[ "$OS_TYPE" == "macos" ]]; then
-    if ! command -v brew &> /dev/null; then
+    if ! command -v brew &> /dev/null && [[ ! -x /opt/homebrew/bin/brew ]]; then
         info "Installing Homebrew..."
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     else
         info "Homebrew already installed"
     fi
+    # Homebrew の installer は PATH を通さず、/opt/homebrew/bin は macOS の既定の PATH に無い
+    if ! command -v brew &> /dev/null && [[ -x /opt/homebrew/bin/brew ]]; then
+        eval "$(/opt/homebrew/bin/brew shellenv bash)"
+    fi
 
     # Install packages from Brewfile
     if [[ -f "$DOTFILES_DIR/Brewfile" ]]; then
         info "Installing packages from Brewfile..."
-        brew bundle install --file="$DOTFILES_DIR/Brewfile"
+        if ! brew bundle install --file="$DOTFILES_DIR/Brewfile"; then
+            bundle_failed=1
+            warn "一部のパッケージを導入できませんでした。残りのセットアップを続けます。"
+        fi
     fi
 
     # mecab-ipadic は Caveats で mecabrc への dicdir 追記を要求する。
@@ -67,6 +75,15 @@ fi
 info "Creating symlinks..."
 bash "$DOTFILES_DIR/scripts/link.sh"
 
+# Local Git config
+mkdir -p "$HOME/.config/git"
+if [[ ! -f "$HOME/.config/git/config.local" ]]; then
+    warn "$HOME/.config/git/config.local not found"
+    info "Creating from template..."
+    cp "$DOTFILES_DIR/git/config.local.template" "$HOME/.config/git/config.local"
+    warn "Please edit ~/.config/git/config.local with your personal information"
+fi
+
 # Node tooling (secretlint 等)
 if [[ -f "$DOTFILES_DIR/package.json" ]] && command -v pnpm &>/dev/null; then
     # secretlint 13 系は Node 22+ を要求するため、pnpm 実行前に明示確認する。
@@ -81,13 +98,8 @@ if [[ -f "$DOTFILES_DIR/package.json" ]] && command -v pnpm &>/dev/null; then
     (cd "$DOTFILES_DIR" && pnpm install)
 fi
 
-# Local Git config
-mkdir -p "$HOME/.config/git"
-if [[ ! -f "$HOME/.config/git/config.local" ]]; then
-    warn "$HOME/.config/git/config.local not found"
-    info "Creating from template..."
-    cp "$DOTFILES_DIR/git/config.local.template" "$HOME/.config/git/config.local"
-    warn "Please edit ~/.config/git/config.local with your personal information"
+if [[ "$bundle_failed" -ne 0 ]]; then
+    error "一部のパッケージを導入できませんでした。brew bundle の出力で原因を確かめて直し、make install をもう一度実行してください。"
 fi
 
 info "Installation complete!"
