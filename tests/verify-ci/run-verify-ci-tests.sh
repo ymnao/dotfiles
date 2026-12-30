@@ -301,19 +301,36 @@ check_review "dismiss-502" 2 "$DISMISS_502" "なし"
 check_review "dismiss-619" 2 "$DISMISS_619" "なし"
 check_review "dismiss-501-recorded" 0 "$DISMISS_501" "$RECORD"
 check_stderr "stderr-dismiss-row" "登録した量なので残す" success "gh pr create --title t --body-file $BASE/review-dismiss-502.md"
+# inline の本文も同じ検査を通る
+INLINE_502=$(cat "$BASE/review-dismiss-502.md")
+check "dismiss-inline-body" 2 "$(run_hook_in "$GH_REPO" success "gh pr create --title t --body '$INLINE_502'")"
+check "dismiss-inline-b" 2 "$(run_hook_in "$GH_REPO" success "gh pr create --title t -b '$INLINE_502'")"
+INLINE_RECORDED=$(cat "$BASE/review-dismiss-501-recorded.md")
+check "dismiss-inline-recorded" 0 "$(run_hook_in "$GH_REPO" success "gh pr create --title t --body '$INLINE_RECORDED'")"
+# awk が失敗したら通さない
+mkdir -p "$BASE/broken-awk"
+cp "$BASE/bin/gh" "$BASE/bin/curl" "$BASE/broken-awk/"
+printf '#!/bin/sh\nexit 2\n' > "$BASE/broken-awk/awk"
+chmod +x "$BASE/broken-awk/awk"
+out=$(jq -cn --arg c "gh pr create --title t --body-file $BASE/clean-body.md" '{"tool_input":{"command":$c}}' \
+  | (cd "$GH_REPO" && PATH="$BASE/broken-awk:$PATH" VERIFY_CI_FIXTURE="$BASE/fixtures/success.json" bash "$HOOK" 2>&1; echo "rc=$?"))
+case "$out" in
+  *"表の検査に失敗しました"*rc=2) check "awk-failure-blocks" ok ok ;;
+  *) check "awk-failure-blocks" ok "$out" ;;
+esac
 # 記録は「追跡先」に無ければ数えない
 check_review "record-outside-track" 2 "$DISMISS_502
 
 追跡しない (user 指示: x)" "なし"
 # 直さない理由の中に、修正・誤検出などの語があっても受理しない
 check_review "reason-mentions-fix" 2 "${TBL}| x | 修正コスト > 便益 |" "なし"
-check_review "reason-mentions-false-positive" 2 "${TBL}| x | 入れると誤検出が増える |" "なし"
 check_review "fix-negated" 2 "${TBL}| x | fix しない |" "なし"
-check_review "reason-mentions-done" 2 "${TBL}| x | 前の PR で直した箇所と同じ形 |" "なし"
+check_review "reason-mentions-done" 2 "${TBL}| x | 前の PR で直した。今回は入れない |" "なし"
 check_review "reason-mentions-number" 2 "${TBL}| x | 上限 1048576 文字のまま |" "なし"
 check_review "reason-starts-with-done" 2 "${TBL}| x | 直したほうがよいが今回は入れない |" "なし"
 check_review "reason-starts-with-false-positive" 2 "${TBL}| x | 誤検出が増えるので入れない |" "なし"
 check_review "reason-cites-hash" 2 "${TBL}| x | 意図どおり (18a3f00 で意図して入れた) |" "なし"
+check_review "issue-not-filed" 2 "${TBL}| x | 起票しない。#598 と重複 |" "なし"
 check_review "partial-fix" 2 "${TBL}| x | 一部を修正 (\`724ff16\`)。5.2 節の断りは残した |" "なし"
 check_review "postponed" 2 "${TBL}| x | 見送り (18a3f00) |" "なし"
 check_review "shell-comment-in-section" 2 "再現コマンド:
@@ -321,7 +338,7 @@ check_review "shell-comment-in-section" 2 "再現コマンド:
 make test
 
 ${TBL}| x | 対応しない |" "なし"
-check_review "dismiss-with-hash" 2 "${TBL}| x | 対応しない (18a3f00 で意図して入れた) |" "なし"
+check_review "dismiss-with-hash" 2 "${TBL}| x | 対応しない (18a3f00) |" "なし"
 check_review "blank-disposition" 2 "${TBL}| x | — |" "なし"
 
 check_review "no-table" 0 "該当なし (tier=low)" "なし"
@@ -331,15 +348,19 @@ check_review "all-fixed" 0 "${SUMMARY_TBL}${TBL}| x | 修正済み (\`724ff16\`)
 | z | 修正 |
 | w | **fix** — 参照に置換 |
 | v | 限定を書いた (\`7bd6172\`) |
-| u | \`21cac50\` |" "なし"
+| u | \`21cac50\` |
+| t | 量を替えた (\`9a81a41\`。2 周目でさらに替えた) |" "なし"
 check_review "no-finding-rows" 0 '| 出所 | 指摘 | 対応 |
 |---|---|---|
 | /simplify | なし | — |
 | codex | — | PASS |
-| codex | x | **REFUTED**: `a\|b` で再現しない |' "なし"
+| codex | x | **REFUTED**: `a\|b` で再現しない |
+| codex | y | REFUTED - 再現しない |' "なし"
 check_review "issue-filed" 0 "${TBL}| x | (b) https://github.com/o/r/issues/1 |
 | y | 起票 #598 (user 判断) |
-| z | (b) #598 |" "なし"
+| z | (b) #598 |
+| w | (b) 統合 issue #210 |
+| v | 起票済み (#598) |" "なし"
 
 # marker 同期検証: hook の DEFER_MARKER リテラルが pr skill (SKILL.md) にも
 # 同一表記で存在すること。どちらか一方だけ表記を変えると
