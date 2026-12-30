@@ -67,6 +67,7 @@ fi
 # --body-file <path> / --body-file=<path> の両形式からファイルを解決し、
 # inline --body 内のマーカーは gh_segment 自体の文字列検査で拾う。
 DEFER_MARKER="defer(未起票)"
+DISMISS_RECORD="追跡しない (user 指示: "
 # フラグ値の抽出 helper: 「double quote 囲み (スペース可)」→「single quote
 # 囲み (スペース可)」→「裸トークン」の順に試す。先頭の [[:space:]] anchor で
 # 他フラグの値内に現れた同名文字列への誤マッチを防ぐ。$1 は ERE alternation 可
@@ -82,29 +83,36 @@ extract_flag_value() {
   fi
   printf '%s' "$v"
 }
+
 # 「## レビュー指摘と対応」の表で、対応列 (最後のセル) が修正済み・起票済み・指摘なしの
 # どれとも読めない行を出力する。「## 追跡先」に承認の記録があれば何も出さない。
 # 「対応しない」という語を探す形にしないのは、「入れなかった理由」のような想定外の
-# 書き方が素通りするため (#618)。受理側は、直さない理由にも現れる語 (「修正コスト」
-# 「誤検出が増える」等) を拾わないよう、完了形か行頭に限る。
+# 書き方が素通りするため (#618)。受理を、区切りが続く先頭の語と、先頭か括弧の中だけの
+# commit ハッシュに絞るのは、直さない理由にも「直したほうがよいが」「誤検出が増える」
+# 「(18a3f00 で意図して入れた)」のように同じ語が現れるため。
 # 日本語の照合を awk の実装とロケールに依存させないため LC_ALL=C でバイト列として扱う
-DISMISS_RECORD="追跡しない (user 指示: "
 list_unapproved_dismissals() {
   LC_ALL=C awk -v record="$DISMISS_RECORD" '
     function trim(s) { gsub(/[*`]/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
-    function no_finding(s) {
-      return s ~ /^(refuted|rejected|反証|誤検出|pass|clean|指摘なし|指摘 0|なし|0 件|0 findings|findings 0)/
+    # 語の直後に区切りかハッシュが続くときだけ、その語で書き始めたとみなす
+    function starts(s, words) {
+      if (!match(s, "^(" words ")")) return 0
+      s = substr(s, RLENGTH + 1)
+      return s ~ /^ *(—|–|:|\(|（|。|、|,|$)/ || s ~ ("^ +" hash)
     }
+    function no_finding(s) { return starts(s, "refuted|反証|誤検出|pass|clean|指摘なし|指摘 0|なし|0 件|0 findings|findings 0") }
     function blank(s) { return s ~ /^(-|–|—)*$/ }
     function settled(s) {
-      if (s ~ /対応しない|対応せず|見送/) return 0
-      return s ~ /修正済|対応済|反映済|修正した|直した|fixed|^(\(a\) )?fix *(—|:|\(|（|済|$)|^修正( |\(|（|。|、|:|$)/ \
-        || s ~ /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/ \
-        || s ~ /\/issues\/[0-9]|#[0-9]+ *(に|で|へ|として) *(起票|追跡|統合)|issue #[0-9]|起票 *(→ *)?#[0-9]/
+      if (s ~ /対応しない|対応せず|見送|^一部/) return 0
+      if (s ~ ("^" hash) || s ~ ("(\\(|（)" hash "[0-9a-f]*(\\)|）|、|,)")) return 1
+      if (s ~ /^(\(b\)|起票).*(#|\/issues\/)[0-9]/) return 1
+      sub(/^\(a\) */, "", s)
+      return starts(s, "(修正|対応|反映)済(み)?|修正した|直した|修正|fixed|fix") || no_finding(s)
     }
+    BEGIN { hash = "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" }
     { sub(/\r$/, "") }
-    /^#+ / {
-      match($0, /^#+/); level = RLENGTH
+    /^##+ / {
+      match($0, /^##+/); level = RLENGTH
       title = substr($0, level + 1); sub(/^ +/, "", title)
       if (level <= section_level) section = ""
       if (index(title, "レビュー指摘と対応") == 1) { section = "review"; section_level = level }
@@ -123,7 +131,7 @@ list_unapproved_dismissals() {
       sub(/^[ \t]*\|/, "", row); sub(/\|[ \t]*$/, "", row)
       n = split(tolower(row), cell, "|")
       last = trim(cell[n])
-      ok = settled(last) || no_finding(last)
+      ok = settled(last)
       if (!ok && blank(last))
         for (i = 1; i < n; i++) if (no_finding(trim(cell[i]))) ok = 1
       if (!ok) rows = rows $0 "\n"
@@ -158,7 +166,7 @@ EOF
   if grep -qF -- "$DEFER_MARKER" "$body_file"; then
     defer_found="body-file: $body_file"
   fi
-  unapproved=$(list_unapproved_dismissals "$body_file")
+  unapproved=$(list_unapproved_dismissals "$body_file") || unapproved="(表の検査に失敗しました)"
 else
   # inline --body の値のみ検査する (gh_segment 全体を grep すると --title 等の
   # 値に marker 文字列が含まれるだけで false positive block になるため)。
@@ -179,7 +187,7 @@ if [[ -n "$defer_found" ]]; then
   cat >&2 <<EOF
 [verify-ci-before-pr] PR body に「${DEFER_MARKER}」が含まれています ($defer_found)。
 fix-or-issue-or-dismiss ポリシー: 未 fix の finding は (b) gh issue create で起票して URL を記載するか、
-(c) 対応しない と判断して user 承認済みの「追跡しない (user 指示: <要約>)」書式に置き換えてください。
+(c) 対応しない と判断して user 承認済みの「${DISMISS_RECORD}<要約>)」書式に置き換えてください。
 WIP として進めたい場合は --draft を付ければスキップします。
 EOF
   exit 2
@@ -190,6 +198,7 @@ if [[ -n "$unapproved" ]]; then
 [verify-ci-before-pr] 「レビュー指摘と対応」に、直したと読めない指摘がありますが、「追跡先」に user 承認の記録がありません。
 ${unapproved}
 - 直した指摘: 対応列に「修正済み (<コミットハッシュ>)」と書く
+- 誤りだった指摘 / 起票した指摘: 「REFUTED — <理由>」/「(b) <issue URL>」と書く
 - 直さない指摘: 分類表を user に提示して承認を得てから、「追跡先」に「${DISMISS_RECORD}<承認要約>)」と書く。承認を得ずに記録だけを書かない
 - Tier3 (pr skill の三択に載せない指摘): 行を消す
 WIP として進めたい場合は --draft を付ければスキップします。

@@ -245,8 +245,8 @@ grep -h '"model":"<id>"' ~/.claude/projects/*/*.jsonl | grep -o '"timestamp":"[^
   あるとき発火)」・「merge」の 3 点。レビュー finding は
   fix-or-issue-or-dismiss ポリシー(fix / issue 起票 / 対応しない の三択。
   「対応しない」は pr skill step 4 (c) の許可条件 + user 承認 + PR body 記録が
-  必須、未起票 defer と承認の記録が無い「対応しない」は verify-ci-before-pr hook が
-  ブロック)で次セッションへの
+  必須、未起票 defer と、レビュー指摘の表にある承認の記録が無い「対応しない」は
+  verify-ci-before-pr hook がブロック)で次セッションへの
   暗黙持ち越しを防ぐ。merge するのは常に user だが、判定が `no look merge 可` の
   PR は diff を読まずに merge してよいと user が決めている(§6)
 - 無関係なタスクの間で `/clear`(コンテキストを引きずらない)

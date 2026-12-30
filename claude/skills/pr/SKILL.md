@@ -127,7 +127,7 @@ tier: <tier> — <reasons を列挙>
 | レビュー | codex-review <観点> | <PASS / N findings (M fixed, K report-only)> |
 
 ## レビュー指摘と対応
-<codex-review の Report format 表を転記。tier=low なら「該当なし (tier=low)」。指摘ごとの表を足すときは、最後の列を対応にし、「修正済み (<コミットハッシュ>)」「対応しない — <理由>」「REFUTED — <理由>」のどれかで書き始める (hook がこの列を読む)>
+<codex-review の Report format 表を転記。tier=low なら「該当なし (tier=low)」。指摘ごとの表を足すときは、最後の列を対応にし、「修正済み (<コミットハッシュ>)」「(b) <issue URL>」「対応しない — <理由>」「REFUTED — <理由>」のどれかで書き始める (hook がこの列を読む)>
 
 ## 追跡先
 backlog delta: 起票 <N> 件 / 本 PR で close <M> 件 / 現在 open <合計> 件
