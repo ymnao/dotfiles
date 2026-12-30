@@ -2,7 +2,7 @@
 #
 # PreToolUse hook (Claude Code / Codex CLI 共通): `gh pr create` (alias `gh pr new` 含む) の実行前に
 # (1) HEAD コミットの CI が green か、(2) PR body に fix-or-issue-or-dismiss ポリシー違反
-# (「defer(未起票)」marker) が残っていないか、の 2 点を検証する
+# (「defer(未起票)」marker / 承認の記録が無い「直さない指摘」) が残っていないか、の 2 点を検証する
 # 正本: agents/hooks/verify-ci-before-pr.sh
 # (claude/hooks/ と codex/hooks/ からは相対 symlink で参照される)
 #
@@ -82,9 +82,60 @@ extract_flag_value() {
   fi
   printf '%s' "$v"
 }
+# 「## レビュー指摘と対応」の表で、対応列 (最後のセル) が修正済み・起票済み・指摘なしの
+# どれとも読めない行を出力する。「## 追跡先」に承認の記録があれば何も出さない。
+# 「対応しない」という語を探す形にしないのは、「入れなかった理由」のような想定外の
+# 書き方が素通りするため (#618)。受理側は、直さない理由にも現れる語 (「修正コスト」
+# 「誤検出が増える」等) を拾わないよう、完了形か行頭に限る。
+# 日本語の照合を awk の実装とロケールに依存させないため LC_ALL=C でバイト列として扱う
+DISMISS_RECORD="追跡しない (user 指示: "
+list_unapproved_dismissals() {
+  LC_ALL=C awk -v record="$DISMISS_RECORD" '
+    function trim(s) { gsub(/[*`]/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function no_finding(s) {
+      return s ~ /^(refuted|rejected|反証|誤検出|pass|clean|指摘なし|指摘 0|なし|0 件|0 findings|findings 0)/
+    }
+    function blank(s) { return s ~ /^(-|–|—)*$/ }
+    function settled(s) {
+      if (s ~ /対応しない|対応せず|見送/) return 0
+      return s ~ /修正済|対応済|反映済|修正した|直した|fixed|^(\(a\) )?fix *(—|:|\(|（|済|$)|^修正( |\(|（|。|、|:|$)/ \
+        || s ~ /[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/ \
+        || s ~ /\/issues\/[0-9]|#[0-9]+ *(に|で|へ|として) *(起票|追跡|統合)|issue #[0-9]|起票 *(→ *)?#[0-9]/
+    }
+    { sub(/\r$/, "") }
+    /^#+ / {
+      match($0, /^#+/); level = RLENGTH
+      title = substr($0, level + 1); sub(/^ +/, "", title)
+      if (level <= section_level) section = ""
+      if (index(title, "レビュー指摘と対応") == 1) { section = "review"; section_level = level }
+      else if (index(title, "追跡先") == 1) { section = "track"; section_level = level }
+      in_table = 0
+      next
+    }
+    section == "track" && index($0, record) { recorded = 1 }
+    section != "review" { next }
+    !/^[ \t]*\|/ { in_table = 0; next }
+    !in_table { in_table = 1; summary = ($0 ~ /Verdict/ && $0 ~ /Findings/); next }
+    summary || /^[ \t|:-]+$/ { next }
+    {
+      row = $0
+      gsub(/\\\|/, " ", row)
+      sub(/^[ \t]*\|/, "", row); sub(/\|[ \t]*$/, "", row)
+      n = split(tolower(row), cell, "|")
+      last = trim(cell[n])
+      ok = settled(last) || no_finding(last)
+      if (!ok && blank(last))
+        for (i = 1; i < n; i++) if (no_finding(trim(cell[i]))) ok = 1
+      if (!ok) rows = rows $0 "\n"
+    }
+    END { if (!recorded) printf "%s", rows }
+  ' < "$1"
+}
+
 # 短縮エイリアス (-F = --body-file, -b = --body) も対象にする (迂回防止)
 body_file=$(extract_flag_value '--body-file|-F')
 defer_found=""
+unapproved=""
 if [[ -n "$body_file" || $gh_segment == *--body-file* ]] \
   || grep -qE '[[:space:]]-F([[:space:]=]|$)' <<< "$gh_segment"; then
   # --body-file 指定時は fail-closed: stdin (`-`)・変数展開 (`"$TMPDIR/x.md"`)・
@@ -107,6 +158,7 @@ EOF
   if grep -qF -- "$DEFER_MARKER" "$body_file"; then
     defer_found="body-file: $body_file"
   fi
+  unapproved=$(list_unapproved_dismissals "$body_file")
 else
   # inline --body の値のみ検査する (gh_segment 全体を grep すると --title 等の
   # 値に marker 文字列が含まれるだけで false positive block になるため)。
@@ -128,6 +180,18 @@ if [[ -n "$defer_found" ]]; then
 [verify-ci-before-pr] PR body に「${DEFER_MARKER}」が含まれています ($defer_found)。
 fix-or-issue-or-dismiss ポリシー: 未 fix の finding は (b) gh issue create で起票して URL を記載するか、
 (c) 対応しない と判断して user 承認済みの「追跡しない (user 指示: <要約>)」書式に置き換えてください。
+WIP として進めたい場合は --draft を付ければスキップします。
+EOF
+  exit 2
+fi
+
+if [[ -n "$unapproved" ]]; then
+  cat >&2 <<EOF
+[verify-ci-before-pr] 「レビュー指摘と対応」に、直したと読めない指摘がありますが、「追跡先」に user 承認の記録がありません。
+${unapproved}
+- 直した指摘: 対応列に「修正済み (<コミットハッシュ>)」と書く
+- 直さない指摘: 分類表を user に提示して承認を得てから、「追跡先」に「${DISMISS_RECORD}<承認要約>)」と書く。承認を得ずに記録だけを書かない
+- Tier3 (pr skill の三択に載せない指摘): 行を消す
 WIP として進めたい場合は --draft を付ければスキップします。
 EOF
   exit 2

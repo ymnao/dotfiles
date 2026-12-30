@@ -265,6 +265,68 @@ check_stderr "stderr-defer-policy" "fix-or-issue-or-dismiss" success "gh pr crea
 # ため明示 pin)。bash 4+ の Linux CI では原理的に再現しない macOS 専用の防御 (#181)
 LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 check_stderr "stderr-defer-policy-utf8" "fix-or-issue-or-dismiss" success "gh pr create --title t --body-file $BASE/defer-body.md"
 
+# --- 承認の記録が無い「直さない指摘」 (#618) ---------------------------
+# $1=名前, $2=期待 exit, $3=「レビュー指摘と対応」の中身, $4=「追跡先」の中身
+check_review() {
+  printf '## Summary\nx\n\n## レビュー指摘と対応\n%s\n\n## 追跡先\n%s\n\n## Draft 判定\n- 判定: normal\n' \
+    "$3" "$4" > "$BASE/review-$1.md"
+  check "$1" "$2" "$(run_hook_in "$GH_REPO" success "gh pr create --title t --body-file $BASE/review-$1.md")"
+}
+TBL='| 指摘 | 対応 |
+|---|---|
+'
+SUMMARY_TBL='| Perspective | Verdict | Findings | Confirmed | Refuted | Fixed | Report-only | Unresolved |
+|---|---|---|---|---|---|---|---|
+| security | PASS | 0 | - | - | - | - | - |
+
+'
+# ymnao/artificial-market#501 / #502 / ymnao/dotfiles#619 の本文の形
+DISMISS_501="${SUMMARY_TBL}| 周 | 指摘 | 対応 |
+|---|---|---|
+| 1 | 範囲が落ちた | 修正 18a3f00 |
+
+紙面のため入れなかったもの:
+
+| 指摘 | 入れなかった理由 |
+|---|---|
+| 図 1 の記号の重なり | 学会原稿と共用の図 |"
+DISMISS_502="${TBL}| 用語の定義が遠い | 修正済み (\`724ff16\`) |
+| 最大の下落率の列を落とす | 対応しない。登録した量なので残す |"
+DISMISS_619="${TBL}| PATH 補完のテストが無い | 修正済み (ffe1eea) |
+| 順序のテストが無い | 対応しない。将来の変更に備えるテストのため |"
+RECORD='| f:1 — x | (c) 対応しない | 追跡しない (user 指示: 紙面の都合で了承) |'
+check_review "dismiss-501" 2 "$DISMISS_501" "なし"
+check_review "dismiss-502" 2 "$DISMISS_502" "なし"
+check_review "dismiss-619" 2 "$DISMISS_619" "なし"
+check_review "dismiss-501-recorded" 0 "$DISMISS_501" "$RECORD"
+check_review "dismiss-502-recorded" 0 "$DISMISS_502" "$RECORD"
+check_stderr "stderr-dismiss-row" "登録した量なので残す" success "gh pr create --title t --body-file $BASE/review-dismiss-502.md"
+check "dismiss-draft-bypass" 0 "$(run_hook_in "$GH_REPO" failure "gh pr create --draft --title t --body-file $BASE/review-dismiss-502.md")"
+# 記録は「追跡先」に無ければ数えない
+check_review "record-outside-track" 2 "$DISMISS_502
+
+追跡しない (user 指示: x)" "なし"
+# 直さない理由の中に、修正・誤検出などの語があっても受理しない
+check_review "reason-mentions-fix" 2 "${TBL}| x | 修正コスト > 便益 |" "なし"
+check_review "reason-mentions-false-positive" 2 "${TBL}| x | 入れると誤検出が増える |" "なし"
+check_review "fix-negated" 2 "${TBL}| x | fix しない |" "なし"
+check_review "dismiss-with-hash" 2 "${TBL}| x | 対応しない (18a3f00 で意図して入れた) |" "なし"
+check_review "blank-disposition" 2 "${TBL}| x | — |" "なし"
+
+check_review "no-table" 0 "該当なし (tier=low)" "なし"
+check_review "summary-only" 0 "$SUMMARY_TBL" "なし"
+check_review "all-fixed" 0 "${SUMMARY_TBL}${TBL}| x | 修正済み (\`724ff16\`) |
+| y | 修正 18a3f00 |
+| z | 修正 |
+| w | **fix** — 参照に置換 |" "なし"
+check_review "no-finding-rows" 0 '| 出所 | 指摘 | 対応 |
+|---|---|---|
+| /simplify | なし | — |
+| codex | — | PASS |
+| codex | x | **REFUTED**: `a\|b` で再現しない |' "なし"
+check_review "issue-filed" 0 "${TBL}| x | (b) https://github.com/o/r/issues/1 |
+| y | 起票 #598 (user 判断) |" "| x | (b) | https://github.com/o/r/issues/1 |"
+
 # marker 同期検証: hook の DEFER_MARKER リテラルが pr skill (SKILL.md) にも
 # 同一表記で存在すること。どちらか一方だけ表記を変えると
 # fix-or-issue-or-dismiss ポリシーが黙って無効化される drift を機械的に検出する。
